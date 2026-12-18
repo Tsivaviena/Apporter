@@ -1,0 +1,6 @@
+{
+  "name": "MagiskPort",
+  "description": "Analyseur root APK/ELF/VINTF/SELinux et générateur de module Magisk flashable",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

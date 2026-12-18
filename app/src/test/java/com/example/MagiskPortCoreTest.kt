@@ -1,0 +1,214 @@
+package com.example
+
+import com.example.core.analyzer.PolicyAndScriptGenerator
+import com.example.core.builder.MagiskModuleZipBuilder
+import com.example.core.parser.AxmlManifestParser
+import com.example.core.parser.ElfParser
+import com.example.core.parser.VintfParser
+import com.example.domain.model.AnalysisLayer
+import com.example.domain.model.DependencyItem
+import com.example.domain.model.DependencyKind
+import com.example.domain.model.MatchStatus
+import com.example.domain.model.ModuleEditableConfig
+import com.example.domain.model.ProjectConfig
+import com.example.domain.model.RiskLevel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class MagiskPortCoreTest {
+
+    @Test
+    fun elfParser_parsesSyntheticElf64WithDtNeededAndSoname() {
+        val strTab = "\u0000libcam_dep.so\u0000libmialgo.so\u0000libtest.so\u0000".toByteArray(Charsets.UTF_8)
+        val elfSize = 512
+        val bytes = ByteArray(elfSize)
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        // ELF header (64 bytes)
+        bytes[0] = 0x7F
+        bytes[1] = 'E'.code.toByte()
+        bytes[2] = 'L'.code.toByte()
+        bytes[3] = 'F'.code.toByte()
+        bytes[4] = 2 // ELFCLASS64
+        bytes[5] = 1 // ELFDATA2LSB
+        buf.putShort(18, 183.toShort()) // EM_AARCH64
+        buf.putLong(32, 64L) // e_phoff
+        buf.putShort(54, 56.toShort()) // e_phentsize
+        buf.putShort(56, 2.toShort()) // e_phnum
+
+        val dynOff = 200L
+        val strOff = 320L
+        val dynSize = 96L
+
+        // Program header 0: PT_LOAD covering the whole file
+        buf.putInt(64, 1) // PT_LOAD
+        buf.putLong(64 + 8, 0L) // p_offset
+        buf.putLong(64 + 16, 0L) // p_vaddr
+        buf.putLong(64 + 32, elfSize.toLong()) // p_filesz
+
+        // Program header 1: PT_DYNAMIC
+        val ph1 = 64 + 56
+        buf.putInt(ph1, 2) // PT_DYNAMIC
+        buf.putLong(ph1 + 8, dynOff) // p_offset
+        buf.putLong(ph1 + 16, dynOff) // p_vaddr
+        buf.putLong(ph1 + 32, dynSize) // p_filesz
+
+        // Dynamic entries (16 bytes each)
+        var d = dynOff.toInt()
+        buf.putLong(d, 5L); buf.putLong(d + 8, strOff); d += 16 // DT_STRTAB
+        buf.putLong(d, 10L); buf.putLong(d + 8, strTab.size.toLong()); d += 16 // DT_STRSZ
+        buf.putLong(d, 1L); buf.putLong(d + 8, 1L); d += 16 // DT_NEEDED libcam_dep.so
+        buf.putLong(d, 1L); buf.putLong(d + 8, 15L); d += 16 // DT_NEEDED libmialgo.so
+        buf.putLong(d, 14L); buf.putLong(d + 8, 28L); d += 16 // DT_SONAME libtest.so
+        buf.putLong(d, 0L); buf.putLong(d + 8, 0L) // DT_NULL
+
+        System.arraycopy(strTab, 0, bytes, strOff.toInt(), strTab.size)
+
+        val meta = ElfParser.parse(bytes)
+        assertTrue(meta.isValidElf)
+        assertTrue(meta.is64Bit)
+        assertEquals("arm64-v8a", meta.abi)
+        assertEquals("libtest.so", meta.soName)
+        assertEquals(listOf("libcam_dep.so", "libmialgo.so"), meta.dtNeeded)
+    }
+
+    @Test
+    fun elfParser_parseReadelfDynamicOutput() {
+        val sample = """
+            0x0000000000000001 (NEEDED)   Shared library: [libmiui_camera.so]
+            0x0000000000000001 (NEEDED)   Shared library: [libarcsoft.so]
+        """.trimIndent()
+        val libs = ElfParser.parseReadelfDynamicOutput(sample)
+        assertEquals(listOf("libmiui_camera.so", "libarcsoft.so"), libs)
+    }
+
+    @Test
+    fun vintfParser_extractsHalsAndFiltersCameraRelated() {
+        val xml = """
+            <manifest version="2.0" type="device">
+                <hal format="hidl">
+                    <name>android.hardware.camera.provider</name>
+                    <transport>hwbinder</transport>
+                    <version>2.4</version>
+                    <interface>
+                        <name>ICameraProvider</name>
+                        <instance>legacy/0</instance>
+                    </interface>
+                </hal>
+                <hal format="aidl">
+                    <name>vendor.xiaomi.hardware.campostproc</name>
+                    <interface>
+                        <name>IMiPostProcService</name>
+                    </interface>
+                </hal>
+                <hal format="hidl">
+                    <name>android.hardware.bluetooth</name>
+                    <version>1.0</version>
+                </hal>
+            </manifest>
+        """.trimIndent()
+
+        val hals = VintfParser.parseManifestXml(xml, "/vendor/etc/vintf/manifest.xml")
+        assertEquals(3, hals.size)
+        assertTrue(VintfParser.isCameraOrVendorRelated(hals[0].name))
+        assertTrue(VintfParser.isCameraOrVendorRelated(hals[1].name))
+        assertFalse(VintfParser.isCameraOrVendorRelated(hals[2].name))
+    }
+
+    @Test
+    fun axmlParser_plainTextFallbackExtractsPackageAndLibraries() {
+        val xml = """
+            <manifest package="com.android.camera" android:versionName="5.0" android:versionCode="500">
+                <uses-library android:name="miui.camera.extensions" />
+                <uses-permission android:name="android.permission.CAMERA" />
+            </manifest>
+        """.trimIndent()
+        val parsed = AxmlManifestParser.parse(xml.toByteArray(Charsets.UTF_8))
+        assertEquals("com.android.camera", parsed.packageName)
+        assertEquals("5.0", parsed.versionName)
+        assertEquals(500L, parsed.versionCode)
+        assertEquals(listOf("miui.camera.extensions"), parsed.usesLibraries)
+        assertEquals(listOf("android.permission.CAMERA"), parsed.permissions)
+    }
+
+    @Test
+    fun policyGenerator_producesCompleteModuleFilesAndGuide() {
+        val items = listOf(
+            DependencyItem(
+                id = "1",
+                name = "libmialgo.so",
+                layer = AnalysisLayer.ELF_LIB,
+                kind = DependencyKind.ELF_LIBRARY,
+                status = MatchStatus.MISSING,
+                risk = RiskLevel.HIGH,
+                sourcePath = "/src/vendor/lib64/libmialgo.so",
+                targetPath = "/vendor/lib64/libmialgo.so",
+                magiskRelativePath = "system/vendor/lib64/libmialgo.so",
+                included = true
+            ),
+            DependencyItem(
+                id = "2",
+                name = "persist.vendor.camera.privapp.list",
+                layer = AnalysisLayer.CONFIG_XML,
+                kind = DependencyKind.SYSTEM_PROP,
+                status = MatchStatus.MISSING,
+                risk = RiskLevel.MEDIUM,
+                sourcePath = "/src/system/build.prop",
+                targetPath = "",
+                magiskRelativePath = "system.prop",
+                virtualContent = "persist.vendor.camera.privapp.list=com.android.camera",
+                included = true
+            )
+        )
+
+        val prop = PolicyAndScriptGenerator.generateModuleProp(
+            "Miui Camera!", "MiuiCamera Port", "v1.0", 100, "Dev", "Desc\nline2"
+        )
+        assertTrue(prop.contains("id=miui_camera_"))
+        assertTrue(prop.contains("description=Desc line2"))
+
+        val sysProp = PolicyAndScriptGenerator.generateSystemProp(items)
+        assertTrue(sysProp.contains("persist.vendor.camera.privapp.list=com.android.camera"))
+
+        val sepolicy = PolicyAndScriptGenerator.generateSepolicyRules(items, listOf("vendor.xiaomi.hardware.campostproc@1.0"))
+        assertTrue(sepolicy.contains("allow priv_app vendor_file"))
+
+        val customize = PolicyAndScriptGenerator.generateCustomizeSh("MiuiCamera Port", listOf("/system/priv-app/MiuiCamera"), items)
+        assertTrue(customize.contains("REPLACE=\""))
+        assertTrue(customize.contains("same_process_hal_file"))
+
+        val guide = PolicyAndScriptGenerator.generatePortingGuideMarkdown(
+            ProjectConfig(),
+            items,
+            listOf("Attention test"),
+            "abcdef"
+        )
+        assertTrue(guide.contains("libmialgo.so"))
+        assertTrue(guide.contains("Intégration directe future"))
+    }
+
+    @Test
+    fun zipBuilder_sha256AndAuditJsonWork() {
+        val temp = File.createTempFile("magiskport_test", ".txt")
+        try {
+            temp.writeText("magiskport")
+            val sha = MagiskModuleZipBuilder.computeSha256(temp)
+            assertEquals(64, sha.length)
+            val json = MagiskModuleZipBuilder.buildAuditJson(
+                ProjectConfig(),
+                ModuleEditableConfig(),
+                emptyList(),
+                listOf("warn1")
+            )
+            assertTrue(json.contains("\"moduleId\""))
+            assertTrue(json.contains("warn1"))
+        } finally {
+            temp.delete()
+        }
+    }
+}

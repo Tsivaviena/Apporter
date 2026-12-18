@@ -1,0 +1,53 @@
+<resources>
+    <string name="app_name">MagiskPort</string>
+
+    <!-- Navigation -->
+    <string name="nav_project">Projet</string>
+    <string name="nav_analysis">Analyse</string>
+    <string name="nav_module">Module</string>
+    <string name="nav_logs">Journal</string>
+
+    <!-- Common -->
+    <string name="action_retry">Réessayer</string>
+    <string name="action_cancel">Annuler</string>
+    <string name="action_save">Enregistrer</string>
+    <string name="action_close">Fermer</string>
+    <string name="action_add">Ajouter</string>
+    <string name="action_delete">Supprimer</string>
+    <string name="action_copy">Copier</string>
+    <string name="action_share">Partager</string>
+
+    <!-- Root gate -->
+    <string name="root_title_checking">Vérification de l\'accès root…</string>
+    <string name="root_title_missing">Accès root (su) requis</string>
+    <string name="root_desc_missing">MagiskPort analyse les partitions système et vendor ainsi que /data/local/UnpackerSystem/. Accordez l\'accès root via Magisk, KernelSU ou APatch pour activer le moteur d\'analyse.</string>
+    <string name="root_action_recheck">Revérifier l\'accès su</string>
+
+    <!-- Project -->
+    <string name="project_header_subtitle">Portage APK &amp; analyse croisée vendor</string>
+    <string name="project_section_apks">APKs cibles</string>
+    <string name="project_section_paths">Partitions &amp; comparaison croisée</string>
+    <string name="project_action_scan">Lancer l\'analyse complète</string>
+    <string name="project_action_add_apk">Ajouter un APK</string>
+
+    <!-- Analysis -->
+    <string name="analysis_empty_title">Aucune analyse disponible</string>
+    <string name="analysis_empty_desc">Lancez une analyse complète depuis l\'onglet Projet pour inspecter les dépendances ELF, VINTF/HAL, XML et SELinux.</string>
+    <string name="analysis_search_hint">Filtrer par lib, chemin, HAL ou source…</string>
+    <string name="analysis_tab_elf">Libs ELF</string>
+    <string name="analysis_tab_vintf">VINTF / HAL</string>
+    <string name="analysis_tab_xml">Configs XML</string>
+    <string name="analysis_tab_selinux">SELinux</string>
+
+    <!-- Module -->
+    <string name="module_title">Builder Magisk ZIP</string>
+    <string name="module_action_build">Générer le ZIP Magisk</string>
+    <string name="module_history_title">Archives générées</string>
+    <string name="module_empty_history">Aucun module ZIP généré pour l\'instant.</string>
+
+    <!-- Logs -->
+    <string name="logs_title">Journal &amp; Diagnostic</string>
+    <string name="logs_action_clear">Effacer</string>
+    <string name="logs_tools_title">Outils système détectés</string>
+    <string name="logs_sessions_title">Sessions enregistrées</string>
+</resources>
