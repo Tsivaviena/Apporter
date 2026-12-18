@@ -3,4 +3,5 @@
     <cache-path name="exports_cache" path="exports/" />
     <files-path name="exports_files" path="exports/" />
     <external-path name="download_magisk" path="Download/MagiskPort/" />
+    <external-path name="apporter_out" path="APPORTER/" />
 </paths>

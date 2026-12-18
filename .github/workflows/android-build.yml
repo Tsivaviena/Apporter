@@ -58,19 +58,32 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 30
 
-      - name: Compiler l'APK Release signé (optionnel si Secrets configurés)
-        if: ${{ env.HAS_KEYSTORE == 'true' }}
+      - name: Vérifier la disponibilité des secrets Release
+        id: check_release_secrets
         env:
-          HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > my-upload-key.jks
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "has_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compiler l'APK Release signé (optionnel si Secrets configurés)
+        if: steps.check_release_secrets.outputs.has_release == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
           export KEYSTORE_PATH="$(pwd)/my-upload-key.jks"
           ./gradlew :app:assembleRelease --stacktrace
 
       - name: Publier l'APK Release en artefact (optionnel)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+        if: steps.check_release_secrets.outputs.has_release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: MagiskPort-release-apk
@@ -84,4 +97,5 @@ jobs:
           files: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
+          fail_on_unmatched_files: false
           generate_release_notes: true

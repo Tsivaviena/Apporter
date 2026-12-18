@@ -1,10 +1,14 @@
 package com.example.core.analyzer
 
 import com.example.domain.model.AnalysisLayer
+import com.example.domain.model.AnalysisSummary
 import com.example.domain.model.DependencyItem
 import com.example.domain.model.DependencyKind
 import com.example.domain.model.MatchStatus
 import com.example.domain.model.ProjectConfig
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Génère automatiquement les fichiers de contrôle Magisk :
@@ -253,6 +257,207 @@ object PolicyAndScriptGenerator {
         sb.appendLine("3. Fusionner les lignes de `system.prop` dans `system/build.prop` ou `vendor/build.prop`.")
         sb.appendLine("4. Reporter les règles de `sepolicy.rule` dans vos fichiers `.te` et mettre à jour `file_contexts` selon les contextes listés.")
         sb.appendLine("5. Vérifier que les manifests `etc/vintf/manifest/*.xml` et scripts `etc/init/*.rc` correspondent à vos binaires `vendor/bin/hw/`.")
+        return sb.toString()
+    }
+
+    /**
+     * Génère un rapport texte complet et autonome regroupant l'intégralité de l'analyse,
+     * les détails des APKs, les dépendances par couche, les alertes, les scripts générés
+     * et la référence du module Magisk ZIP exporté.
+     */
+    fun generateFullTextReport(
+        config: ProjectConfig,
+        summary: AnalysisSummary?,
+        items: List<DependencyItem>,
+        moduleProp: String = "",
+        systemProp: String = "",
+        sepolicyRule: String = "",
+        customizeSh: String = "",
+        moduleZipPath: String = "",
+        moduleSha256: String = "",
+        moduleSizeBytes: Long = 0L
+    ): String {
+        val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.FRANCE).format(Date())
+        val sb = StringBuilder()
+        val sep = "=".repeat(78)
+        val subSep = "-".repeat(78)
+
+        sb.appendLine(sep)
+        sb.appendLine("  RAPPORT COMPLET D'ANALYSE & DE PORTAGE — MAGISKPORT")
+        sb.appendLine(sep)
+        sb.appendLine("Date du rapport     : $dateStr")
+        sb.appendLine("Projet              : ${config.name}")
+        sb.appendLine("Module Magisk       : ${config.moduleName} (${config.moduleId} ${config.moduleVersion})")
+        sb.appendLine("Dossier de sortie   : ${config.outputDir}")
+        if (moduleZipPath.isNotBlank()) {
+            sb.appendLine("Archive ZIP         : $moduleZipPath")
+            sb.appendLine("Taille ZIP          : $moduleSizeBytes octets")
+        }
+        if (moduleSha256.isNotBlank()) {
+            sb.appendLine("SHA-256 ZIP         : $moduleSha256")
+        }
+        sb.appendLine()
+        sb.appendLine("PARTITIONS ANALYSÉES")
+        sb.appendLine(subSep)
+        sb.appendLine("Système source      : ${config.sourceSystemRoot}")
+        sb.appendLine("Vendor source       : ${config.sourceVendorRoot}")
+        sb.appendLine("Vendor cible        : ${config.targetVendorRoot}")
+        sb.appendLine("Système cible       : ${config.targetSystemRoot}")
+        sb.appendLine()
+
+        val includedCount = items.count { it.included }
+        val criticalCount = summary?.criticalCount ?: items.count { it.status == MatchStatus.CRITICAL_CONFLICT }
+        val missingCount = summary?.missingCount ?: items.count { it.status == MatchStatus.MISSING }
+        val mismatchCount = summary?.mismatchCount ?: items.count { it.status == MatchStatus.MISMATCH }
+        val matchCount = summary?.matchCount ?: items.count { it.status == MatchStatus.MATCH }
+
+        sb.appendLine("SYNTHÈSE GLOBALE")
+        sb.appendLine(subSep)
+        if (summary != null) {
+            sb.appendLine("Score compatibilité : ${summary.readinessScore}%")
+        }
+        sb.appendLine("Total éléments      : ${items.size}")
+        sb.appendLine("Inclus dans module  : $includedCount")
+        sb.appendLine("Conflits critiques  : $criticalCount")
+        sb.appendLine("Manquants           : $missingCount")
+        sb.appendLine("Divergents          : $mismatchCount")
+        sb.appendLine("Identiques          : $matchCount")
+        sb.appendLine()
+
+        val warnings = summary?.warnings.orEmpty()
+        if (warnings.isNotEmpty()) {
+            sb.appendLine("ALERTES & RISQUES DÉTECTÉS (${warnings.size})")
+            sb.appendLine(subSep)
+            warnings.forEachIndexed { idx, w ->
+                sb.appendLine("  [${idx + 1}] ATTENTION : $w")
+            }
+            sb.appendLine()
+        }
+
+        val apkSummaries = summary?.apkSummaries.orEmpty()
+        if (apkSummaries.isNotEmpty()) {
+            sb.appendLine("DÉTAIL DES APKs ANALYSÉES (${apkSummaries.size})")
+            sb.appendLine(subSep)
+            apkSummaries.forEach { apk ->
+                sb.appendLine("• APK : ${apk.path}")
+                sb.appendLine("  Existe            : ${if (apk.exists) "OUI" else "NON"}")
+                if (apk.error != null) {
+                    sb.appendLine("  Erreur            : ${apk.error}")
+                }
+                if (apk.packageName.isNotBlank()) {
+                    sb.appendLine("  Package           : ${apk.packageName} (v${apk.versionName} / code ${apk.versionCode})")
+                }
+                if (apk.sharedUserId.isNotBlank()) {
+                    sb.appendLine("  sharedUserId      : ${apk.sharedUserId}")
+                }
+                sb.appendLine("  Privilégiée       : ${if (apk.isPrivileged) "OUI (priv-app)" else "NON"}")
+                sb.appendLine("  Taille            : ${apk.sizeBytes} octets")
+                if (apk.usesLibraries.isNotEmpty()) {
+                    sb.appendLine("  uses-library      : ${apk.usesLibraries.joinToString(", ")}")
+                }
+                if (apk.usesNativeLibraries.isNotEmpty()) {
+                    sb.appendLine("  uses-native-lib   : ${apk.usesNativeLibraries.joinToString(", ")}")
+                }
+                if (apk.permissions.isNotEmpty()) {
+                    sb.appendLine("  Permissions (${apk.permissions.size}) : ${apk.permissions.joinToString(", ")}")
+                }
+                if (apk.siblingLibs.isNotEmpty()) {
+                    sb.appendLine("  Libs dossier APK  : ${apk.siblingLibs.joinToString(", ")}")
+                }
+                if (apk.embeddedLibs.isNotEmpty()) {
+                    sb.appendLine("  Libs internes APK : ${apk.embeddedLibs.joinToString(", ")}")
+                }
+                if (apk.oatArtifacts.isNotEmpty()) {
+                    sb.appendLine("  Fichiers OAT/ODEX : ${apk.oatArtifacts.joinToString(", ")}")
+                }
+                if (apk.dexLibHints.isNotEmpty()) {
+                    sb.appendLine("  Réf. .so DEX (${apk.dexLibHints.size}) : ${apk.dexLibHints.joinToString(", ")}")
+                }
+                if (apk.halHints.isNotEmpty()) {
+                    sb.appendLine("  Réf. HAL DEX (${apk.halHints.size}) : ${apk.halHints.joinToString(", ")}")
+                }
+                if (apk.propHints.isNotEmpty()) {
+                    sb.appendLine("  Réf. Props DEX    : ${apk.propHints.joinToString(", ")}")
+                }
+                sb.appendLine()
+            }
+        }
+
+        sb.appendLine("INVENTAIRE COMPLET DES DÉPENDANCES PAR COUCHE")
+        sb.appendLine(sep)
+        AnalysisLayer.entries.forEach { layer ->
+            val layerItems = items.filter { it.layer == layer }
+            sb.appendLine()
+            sb.appendLine(">>> ${layer.label.uppercase(Locale.ROOT)} (${layerItems.size} éléments, ${layerItems.count { it.included }} inclus)")
+            sb.appendLine(subSep)
+            if (layerItems.isEmpty()) {
+                sb.appendLine("  (Aucun élément détecté dans cette couche)")
+            } else {
+                layerItems.forEach { item ->
+                    val incTag = if (item.included) "INCLUS" else "EXCLU "
+                    val stTag = when (item.status) {
+                        MatchStatus.CRITICAL_CONFLICT -> "CRITIQUE"
+                        MatchStatus.MISSING -> "MANQUANT"
+                        MatchStatus.MISMATCH -> "DIVERGENT"
+                        MatchStatus.EXTERNAL_REF -> "REF_SYS"
+                        MatchStatus.MATCH -> "IDENTIQUE"
+                    }
+                    sb.appendLine("[$incTag] [$stTag] [${item.risk.label.uppercase(Locale.ROOT)}] ${item.name} (${item.kind.label})")
+                    if (item.sourcePath.isNotBlank()) sb.appendLine("    Source      : ${item.sourcePath} (${item.sourceSize} o)")
+                    if (item.targetPath.isNotBlank()) sb.appendLine("    Cible       : ${item.targetPath} (${item.targetSize} o)")
+                    if (item.magiskRelativePath.isNotBlank()) sb.appendLine("    Dest Magisk : ${item.magiskRelativePath}")
+                    if (item.abi.isNotBlank()) sb.appendLine("    ABI         : ${item.abi}")
+                    sb.appendLine("    Mode/SECtx  : ${item.fileMode} | ${item.seContext.ifBlank { "par défaut" }}")
+                    if (item.sourceSha256.isNotBlank()) sb.appendLine("    SHA256 src  : ${item.sourceSha256}")
+                    if (item.targetSha256.isNotBlank()) sb.appendLine("    SHA256 cibl : ${item.targetSha256}")
+                    if (item.requiredBy.isNotEmpty()) sb.appendLine("    Requis par  : ${item.requiredBy.joinToString(", ")}")
+                    if (item.dtNeeded.isNotEmpty()) sb.appendLine("    DT_NEEDED   : ${item.dtNeeded.joinToString(", ")}")
+                    if (!item.virtualContent.isNullOrBlank()) sb.appendLine("    Valeur      : ${item.virtualContent}")
+                    if (item.note.isNotBlank()) sb.appendLine("    Note        : ${item.note}")
+                }
+            }
+        }
+
+        if (moduleProp.isNotBlank() || systemProp.isNotBlank() || sepolicyRule.isNotBlank() || customizeSh.isNotBlank()) {
+            sb.appendLine()
+            sb.appendLine(sep)
+            sb.appendLine("  FICHIERS DE CONFIGURATION DU MODULE MAGISK")
+            sb.appendLine(sep)
+            if (moduleProp.isNotBlank()) {
+                sb.appendLine()
+                sb.appendLine("--- module.prop ---")
+                sb.appendLine(moduleProp.trimEnd())
+            }
+            if (systemProp.isNotBlank()) {
+                sb.appendLine()
+                sb.appendLine("--- system.prop ---")
+                sb.appendLine(systemProp.trimEnd())
+            }
+            if (sepolicyRule.isNotBlank()) {
+                sb.appendLine()
+                sb.appendLine("--- sepolicy.rule ---")
+                sb.appendLine(sepolicyRule.trimEnd())
+            }
+            if (customizeSh.isNotBlank()) {
+                sb.appendLine()
+                sb.appendLine("--- customize.sh ---")
+                sb.appendLine(customizeSh.trimEnd())
+            }
+        }
+
+        sb.appendLine()
+        sb.appendLine(sep)
+        sb.appendLine("  PROCÉDURE D'INTÉGRATION DIRECTE DANS UNE CUSTOM ROM DÉBALLÉE")
+        sb.appendLine(sep)
+        sb.appendLine("1. Copier system/ (hors system/vendor/) dans la partition system déballée.")
+        sb.appendLine("2. Copier system/vendor/* dans la partition vendor cible (vérifier les DIVERGENTS).")
+        sb.appendLine("3. Fusionner les propriétés de system.prop dans system/build.prop ou vendor/build.prop.")
+        sb.appendLine("4. Reporter les règles de sepolicy.rule dans vos fichiers .te et mettre à jour file_contexts.")
+        sb.appendLine("5. Vérifier que les manifests etc/vintf/manifest/*.xml et etc/init/*.rc correspondent aux binaires hw/.")
+        sb.appendLine()
+        sb.appendLine(sep)
+        sb.appendLine("FIN DU RAPPORT")
+        sb.appendLine(sep)
         return sb.toString()
     }
 }

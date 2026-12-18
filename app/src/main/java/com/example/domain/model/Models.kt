@@ -92,7 +92,7 @@ data class ProjectConfig(
     val sourceVendorRoot: String = "/data/local/UnpackerSystem/erofs/vendor",
     val targetVendorRoot: String = "/vendor",
     val targetSystemRoot: String = "/system",
-    val outputDir: String = "/sdcard/Download/MagiskPort",
+    val outputDir: String = "/sdcard/APPORTER",
     val moduleId: String = "miui_camera_port",
     val moduleName: String = "MiuiCamera Port",
     val moduleVersion: String = "v1.0",
@@ -186,6 +186,7 @@ data class BuildProgress(
     val progress: Float = 0f,
     val error: String? = null,
     val completedZipPath: String? = null,
+    val completedReportPath: String? = null,
     val completedSha256: String? = null,
     val completedSize: Long = 0L
 )
@@ -229,7 +230,7 @@ data class ModuleEditableConfig(
     val versionCode: Int = 100,
     val author: String = "MagiskPort",
     val description: String = "Portage MiuiCamera avec dépendances vérifiées.",
-    val outputDir: String = "/sdcard/Download/MagiskPort",
+    val outputDir: String = "/sdcard/APPORTER",
     val systemPropContent: String = "",
     val sepolicyRuleContent: String = "",
     val customizeShContent: String = "",

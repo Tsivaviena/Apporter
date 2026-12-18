@@ -206,24 +206,45 @@ fun ModuleBuilderScreen(
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Text(zipPath, style = MonoSmallStyle, color = MaterialTheme.colorScheme.onSurface)
+                                buildProgress.completedReportPath?.let { reportPath ->
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("Rapport : $reportPath", style = MonoSmallStyle, color = CyanPrimary)
+                                }
                                 Text(
                                     "Taille: ${formatBytes(buildProgress.completedSize)} • SHA-256: ${buildProgress.completedSha256?.take(20)}…",
                                     style = MonoSmallStyle,
                                     color = TextSecondary
                                 )
                                 Spacer(Modifier.height(8.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        val ok = shareFileViaProvider(context, File(zipPath), "application/zip", "Partager le module Magisk")
-                                        if (!ok) onShowMessage("Utilisez votre gestionnaire de fichiers pour ouvrir $zipPath")
-                                    },
-                                    modifier = Modifier.height(48.dp),
-                                    border = BorderStroke(1.dp, StatusOk),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Share, contentDescription = null, tint = StatusOk, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.action_share), color = StatusOk)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val ok = shareFileViaProvider(context, File(zipPath), "application/zip", "Partager le module Magisk")
+                                            if (!ok) onShowMessage("Utilisez votre gestionnaire de fichiers pour ouvrir $zipPath")
+                                        },
+                                        modifier = Modifier.height(48.dp),
+                                        border = BorderStroke(1.dp, StatusOk),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Share, contentDescription = null, tint = StatusOk, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("ZIP", color = StatusOk)
+                                    }
+                                    buildProgress.completedReportPath?.let { reportPath ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                val ok = shareFileViaProvider(context, File(reportPath), "text/plain", "Partager le rapport complet TXT")
+                                                if (!ok) onShowMessage("Rapport disponible dans $reportPath")
+                                            },
+                                            modifier = Modifier.height(48.dp),
+                                            border = BorderStroke(1.dp, CyanPrimary),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Share, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Rapport .txt", color = CyanPrimary)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -292,8 +313,8 @@ fun ModuleBuilderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Inclure PORTING_GUIDE.md & JSON", style = MaterialTheme.typography.titleSmall)
-                            Text("Prépare l'intégration directe dans une autre ROM", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Text("Inclure rapport TXT & JSON dans le ZIP", style = MaterialTheme.typography.titleSmall)
+                            Text("Copie aussi le rapport unique dans /sdcard/APPORTER/", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         }
                         Switch(
                             checked = moduleConfig.includeReportInZip,

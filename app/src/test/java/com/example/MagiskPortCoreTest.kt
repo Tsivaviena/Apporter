@@ -190,6 +190,24 @@ class MagiskPortCoreTest {
         )
         assertTrue(guide.contains("libmialgo.so"))
         assertTrue(guide.contains("Intégration directe future"))
+
+        val fullReport = PolicyAndScriptGenerator.generateFullTextReport(
+            config = ProjectConfig(),
+            summary = null,
+            items = items,
+            moduleProp = prop,
+            systemProp = sysProp,
+            sepolicyRule = sepolicy,
+            customizeSh = customize,
+            moduleZipPath = "/sdcard/APPORTER/miui_camera_port_v1.0.zip",
+            moduleSha256 = "abcdef123456",
+            moduleSizeBytes = 1024L
+        )
+        assertEquals("/sdcard/APPORTER", ProjectConfig().outputDir)
+        assertTrue(fullReport.contains("RAPPORT COMPLET D'ANALYSE"))
+        assertTrue(fullReport.contains("/sdcard/APPORTER/miui_camera_port_v1.0.zip"))
+        assertTrue(fullReport.contains("libmialgo.so"))
+        assertTrue(fullReport.contains("FIN DU RAPPORT"))
     }
 
     @Test

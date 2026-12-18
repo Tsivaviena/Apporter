@@ -130,12 +130,12 @@ fun LogsScreen(
                             val shared = shareFileViaProvider(
                                 context = context,
                                 file = file,
-                                mimeType = "text/markdown",
-                                chooserTitle = "Exporter PORTING_GUIDE.md"
+                                mimeType = "text/plain",
+                                chooserTitle = "Exporter le rapport complet (.txt)"
                             )
                             if (!shared) onShowMessage("Exporté dans ${file.absolutePath}")
                         } else {
-                            onShowMessage("Lancez d'abord une analyse avant d'exporter le guide.")
+                            onShowMessage("Lancez d'abord une analyse avant d'exporter le rapport.")
                         }
                     },
                     enabled = hasAnalysis,
@@ -148,7 +148,7 @@ fun LogsScreen(
                 ) {
                     Icon(Icons.Rounded.Description, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Exporter le guide de portage ROM (.md)", color = CyanPrimary)
+                    Text("Exporter le rapport complet (.txt)", color = CyanPrimary)
                 }
             }
 

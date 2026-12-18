@@ -260,8 +260,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         createdAt = result.summary.timestamp
                     )
                 )
+                val savedReportPath = writeFullTextReportToOutputDir(
+                    cfg = cfg,
+                    summary = result.summary,
+                    deps = result.dependencies,
+                    systemProp = result.summary.generatedSystemProp,
+                    sepolicyRule = result.summary.generatedSepolicyRule,
+                    customizeSh = result.summary.generatedCustomizeSh
+                )
                 _selectedTab.value = AppTab.ANALYSIS
-                emitMessage("Analyse terminée : ${result.summary.totalCount} éléments détectés.")
+                if (savedReportPath != null) {
+                    emitMessage("Analyse terminée • Rapport enregistré : $savedReportPath")
+                } else {
+                    emitMessage("Analyse terminée : ${result.summary.totalCount} éléments détectés.")
+                }
             } catch (e: Exception) {
                 appendLog(LogLevel.ERROR, "SCAN", "Analyse interrompue : ${e.message}")
                 _scanProgress.value = ScanProgress(running = false, phaseLabel = "Erreur d'analyse")
@@ -356,30 +368,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val outcome = builder.buildModuleZip(
                 projectConfig = _projectConfig.value,
                 moduleConfig = _moduleConfig.value,
+                summary = _analysisSummary.value,
                 dependencies = deps,
                 warnings = _analysisSummary.value?.warnings.orEmpty()
             )
             if (outcome.success && outcome.record != null) {
                 repository.saveModule(outcome.record)
-                emitMessage("Archive ZIP prête : ${outcome.record.zipPath}")
+                val msg = if (outcome.reportPath != null) {
+                    "ZIP et rapport prêts dans ${_moduleConfig.value.outputDir}"
+                } else {
+                    "Archive ZIP prête : ${outcome.record.zipPath}"
+                }
+                emitMessage(msg)
             } else {
                 emitMessage("Échec de génération : ${outcome.error}")
             }
         }
     }
 
+    private suspend fun writeFullTextReportToOutputDir(
+        cfg: ProjectConfig,
+        summary: AnalysisSummary?,
+        deps: List<DependencyItem>,
+        systemProp: String,
+        sepolicyRule: String,
+        customizeSh: String
+    ): String? {
+        val safeId = cfg.moduleId.trim().lowercase().replace(Regex("[^a-z0-9_.-]"), "_").ifEmpty { "magisk_port" }
+        val outDir = cfg.outputDir.trimEnd('/').ifEmpty { "/sdcard/APPORTER" }
+        val targetPath = "$outDir/rapport_analyse_${safeId}.txt"
+        val moduleProp = PolicyAndScriptGenerator.generateModuleProp(
+            moduleId = safeId,
+            name = cfg.moduleName,
+            version = cfg.moduleVersion,
+            versionCode = cfg.moduleVersionCode,
+            author = cfg.moduleAuthor,
+            description = cfg.moduleDescription
+        )
+        val content = PolicyAndScriptGenerator.generateFullTextReport(
+            config = cfg,
+            summary = summary,
+            items = deps,
+            moduleProp = moduleProp,
+            systemProp = systemProp,
+            sepolicyRule = sepolicyRule,
+            customizeSh = customizeSh
+        )
+        val exportsDir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+        val localFile = File(exportsDir, "rapport_analyse_${safeId}.txt")
+        localFile.writeText(content, Charsets.UTF_8)
+        val ok = rootClient.copyLocalFileViaRoot(localFile, targetPath, mode = "0644")
+        return if (ok) {
+            appendLog(LogLevel.OK, "REPORT", "Rapport complet TXT enregistré : $targetPath")
+            targetPath
+        } else {
+            appendLog(LogLevel.WARN, "REPORT", "Impossible d'écrire dans $targetPath — copie locale : ${localFile.absolutePath}")
+            null
+        }
+    }
+
     fun exportPortingGuideToFile(): File? {
         val summary = _analysisSummary.value ?: return null
+        val cfg = _projectConfig.value
+        val mod = _moduleConfig.value
+        val safeId = mod.moduleId.trim().lowercase().replace(Regex("[^a-z0-9_.-]"), "_").ifEmpty { "magisk_port" }
         val exportsDir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
-        val file = File(exportsDir, "PORTING_GUIDE_${_moduleConfig.value.moduleId}.md")
-        val content = PolicyAndScriptGenerator.generatePortingGuideMarkdown(
-            config = _projectConfig.value,
+        val file = File(exportsDir, "rapport_analyse_${safeId}.txt")
+        val moduleProp = PolicyAndScriptGenerator.generateModuleProp(
+            moduleId = safeId,
+            name = mod.moduleName,
+            version = mod.version,
+            versionCode = mod.versionCode,
+            author = mod.author,
+            description = mod.description
+        )
+        val content = PolicyAndScriptGenerator.generateFullTextReport(
+            config = cfg.copy(
+                moduleId = safeId,
+                moduleName = mod.moduleName,
+                moduleVersion = mod.version,
+                outputDir = mod.outputDir
+            ),
+            summary = summary,
             items = _dependencies.value,
-            warnings = summary.warnings,
-            moduleSha256 = _buildProgress.value.completedSha256.orEmpty()
+            moduleProp = moduleProp,
+            systemProp = mod.systemPropContent,
+            sepolicyRule = mod.sepolicyRuleContent,
+            customizeSh = mod.customizeShContent,
+            moduleZipPath = _buildProgress.value.completedZipPath.orEmpty(),
+            moduleSha256 = _buildProgress.value.completedSha256.orEmpty(),
+            moduleSizeBytes = _buildProgress.value.completedSize
         )
         file.writeText(content, Charsets.UTF_8)
-        appendLog(LogLevel.OK, "EXPORT", "Guide de portage exporté : ${file.name}")
+        viewModelScope.launch {
+            val outDir = mod.outputDir.trimEnd('/').ifEmpty { "/sdcard/APPORTER" }
+            val dst = "$outDir/rapport_analyse_${safeId}.txt"
+            if (rootClient.copyLocalFileViaRoot(file, dst, mode = "0644")) {
+                appendLog(LogLevel.OK, "EXPORT", "Rapport complet TXT copié dans $dst")
+            }
+        }
+        appendLog(LogLevel.OK, "EXPORT", "Rapport complet TXT exporté : ${file.name}")
         return file
     }
 

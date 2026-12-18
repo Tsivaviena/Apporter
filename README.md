@@ -9,7 +9,7 @@ Application Android native (Kotlin + Jetpack Compose, Material 3 sombre techniqu
 - `/data/local/UnpackerSystem/erofs/system/system/framework/miuicamera-res.apk`
 - Vendor source : `/data/local/UnpackerSystem/erofs/vendor/`
 - Vendor cible : `/vendor/`
-- Sortie ZIP : `/sdcard/Download/MagiskPort/`
+- Sortie ZIP & rapport unique TXT : `/sdcard/APPORTER/`
 
 Tous les chemins sont modifiables et sauvegardés localement via Room.
 
@@ -26,7 +26,9 @@ Chaque archive `.zip` contient :
 - `META-INF/com/google/android/update-binary` & `updater-script`
 - `module.prop`, `customize.sh`, `system.prop`, `sepolicy.rule` (+ `post-fs-data.sh` optionnel)
 - `system/...` et overlays `system/vendor/...`
-- `PORTING_GUIDE.md` & `port_audit_report.json` pour faciliter l'intégration future directe dans une custom ROM déballée.
+- `rapport_analyse_complet.txt` & `port_audit_report.json` pour faciliter l'intégration future directe dans une custom ROM déballée.
+
+Un rapport texte complet unique (`rapport_analyse_<moduleId>.txt`) est également écrit directement dans `/sdcard/APPORTER/` à côté du module `.zip`.
 
 ## Prérequis appareil
 

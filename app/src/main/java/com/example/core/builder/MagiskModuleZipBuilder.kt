@@ -2,6 +2,7 @@ package com.example.core.builder
 
 import com.example.core.analyzer.PolicyAndScriptGenerator
 import com.example.core.root.RootShellClient
+import com.example.domain.model.AnalysisSummary
 import com.example.domain.model.BuildProgress
 import com.example.domain.model.DependencyItem
 import com.example.domain.model.DependencyKind
@@ -26,6 +27,7 @@ import java.util.zip.ZipOutputStream
 data class ZipBuildOutcome(
     val success: Boolean,
     val record: GeneratedModuleRecord? = null,
+    val reportPath: String? = null,
     val error: String? = null
 )
 
@@ -44,6 +46,7 @@ class MagiskModuleZipBuilder(
     suspend fun buildModuleZip(
         projectConfig: ProjectConfig,
         moduleConfig: ModuleEditableConfig,
+        summary: AnalysisSummary?,
         dependencies: List<DependencyItem>,
         warnings: List<String>
     ): ZipBuildOutcome = withContext(Dispatchers.IO) {
@@ -55,8 +58,9 @@ class MagiskModuleZipBuilder(
             .ifEmpty { "v1.0" }
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         val zipFileName = "${safeId}_${safeVersion}_${timestamp}.zip"
-        val outDir = moduleConfig.outputDir.trimEnd('/').ifEmpty { "/sdcard/Download/MagiskPort" }
+        val outDir = moduleConfig.outputDir.trimEnd('/').ifEmpty { "/sdcard/APPORTER" }
         val finalZipPath = "$outDir/$zipFileName"
+        val finalReportPath = "$outDir/rapport_analyse_${safeId}.txt"
 
         val stagingDir = File(cacheDir, "magisk_build_tmp").apply {
             deleteRecursively()
@@ -153,25 +157,30 @@ class MagiskModuleZipBuilder(
                     writtenFiles++
                 }
 
-                // 3. Documentation & audit JSON pour portage direct ROM ultérieur
+                // 3. Documentation & rapport complet unique TXT (dans le ZIP + dans /sdcard/APPORTER)
                 if (moduleConfig.includeReportInZip) {
-                    onProgress(BuildProgress(true, "Génération du rapport de portage…", "PORTING_GUIDE.md", 0.88f))
-                    val guideMd = PolicyAndScriptGenerator.generatePortingGuideMarkdown(
+                    onProgress(BuildProgress(true, "Génération du rapport complet…", "rapport_analyse_complet.txt", 0.88f))
+                    val reportInZip = PolicyAndScriptGenerator.generateFullTextReport(
                         config = projectConfig.copy(
                             moduleId = safeId,
                             moduleName = moduleConfig.moduleName,
-                            moduleVersion = moduleConfig.version
+                            moduleVersion = moduleConfig.version,
+                            outputDir = outDir
                         ),
+                        summary = summary,
                         items = dependencies,
-                        warnings = warnings,
-                        moduleSha256 = ""
+                        moduleProp = moduleProp,
+                        systemProp = systemProp,
+                        sepolicyRule = sepolicyRule,
+                        customizeSh = customizeSh,
+                        moduleZipPath = finalZipPath
                     )
-                    addTextEntry("PORTING_GUIDE.md", guideMd)
+                    addTextEntry("rapport_analyse_complet.txt", reportInZip)
                     addTextEntry("port_audit_report.json", buildAuditJson(projectConfig, moduleConfig, dependencies, warnings))
                 }
             }
 
-            // 4. Calcul SHA-256 et copie finale vers /sdcard/Download/MagiskPort/ via root
+            // 4. Calcul SHA-256 et copie finale vers /sdcard/APPORTER via root
             onProgress(BuildProgress(true, "Vérification SHA-256 & export…", finalZipPath, 0.94f))
             val zipSize = localZipFile.length()
             val sha256 = computeSha256(localZipFile)
@@ -183,7 +192,38 @@ class MagiskModuleZipBuilder(
                 onLog(LogLevel.WARN, "BUILD", "Écriture vers $finalZipPath échouée ; archive conservée dans ${localZipFile.absolutePath}")
             } else {
                 localZipFile.delete()
-                onLog(LogLevel.OK, "BUILD", "Module Magisk créé : $finalZipPath (${writtenFiles} entrées, SHA-256: ${sha256.take(12)}…)")
+                onLog(LogLevel.OK, "BUILD", "Module Magisk créé : $finalZipPath ($writtenFiles entrées, SHA-256: ${sha256.take(12)}…)")
+            }
+
+            // 5. Écriture du fichier unique rapport TXT complet dans /sdcard/APPORTER/
+            val fullReportText = PolicyAndScriptGenerator.generateFullTextReport(
+                config = projectConfig.copy(
+                    moduleId = safeId,
+                    moduleName = moduleConfig.moduleName,
+                    moduleVersion = moduleConfig.version,
+                    outputDir = outDir
+                ),
+                summary = summary,
+                items = dependencies,
+                moduleProp = moduleProp,
+                systemProp = systemProp,
+                sepolicyRule = sepolicyRule,
+                customizeSh = customizeSh,
+                moduleZipPath = resolvedPath,
+                moduleSha256 = sha256,
+                moduleSizeBytes = zipSize
+            )
+            val localReportFile = File(stagingDir, "rapport_analyse_${safeId}.txt")
+            localReportFile.writeText(fullReportText, Charsets.UTF_8)
+            val copiedReport = root.copyLocalFileViaRoot(localReportFile, finalReportPath, mode = "0644")
+            val resolvedReportPath = if (copiedReport) {
+                onLog(LogLevel.OK, "REPORT", "Rapport complet TXT enregistré : $finalReportPath")
+                finalReportPath
+            } else {
+                val fallback = File(cacheDir, "exports").apply { mkdirs() }.resolve("rapport_analyse_${safeId}.txt")
+                fallback.writeText(fullReportText, Charsets.UTF_8)
+                onLog(LogLevel.WARN, "REPORT", "Copie vers $finalReportPath échouée ; rapport conservé dans ${fallback.absolutePath}")
+                fallback.absolutePath
             }
 
             val record = GeneratedModuleRecord(
@@ -200,16 +240,17 @@ class MagiskModuleZipBuilder(
             onProgress(
                 BuildProgress(
                     running = false,
-                    phaseLabel = "ZIP généré avec succès",
+                    phaseLabel = "ZIP et rapport générés",
                     currentEntry = zipFileName,
                     progress = 1f,
                     completedZipPath = resolvedPath,
+                    completedReportPath = resolvedReportPath,
                     completedSha256 = sha256,
                     completedSize = zipSize
                 )
             )
 
-            ZipBuildOutcome(success = true, record = record)
+            ZipBuildOutcome(success = true, record = record, reportPath = resolvedReportPath)
         } catch (e: Exception) {
             val msg = e.message ?: "Erreur lors de la création de l'archive ZIP"
             onLog(LogLevel.ERROR, "BUILD", msg)
