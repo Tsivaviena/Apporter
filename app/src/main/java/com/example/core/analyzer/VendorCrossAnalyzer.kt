@@ -1,6 +1,7 @@
 package com.example.core.analyzer
 
 import com.example.core.parser.ApkInspector
+import com.example.core.parser.DeviceFeatureParser
 import com.example.core.parser.ElfParser
 import com.example.core.parser.VintfParser
 import com.example.core.root.RootShellClient
@@ -45,6 +46,9 @@ private class ScanContext(
     val discoveredPropHints = linkedSetOf<String>()
     val elfQueue = ArrayDeque<Pair<String, String>>()
     val srcHalNames = mutableListOf<String>()
+    val deviceFeatureFlags = mutableListOf<String>()
+    val extraPartitions = mutableListOf<String>()
+    var platformComparison: String = ""
 
     var srcVendorLib64Index: Map<String, Long> = emptyMap()
     var srcVendorLib32Index: Map<String, Long> = emptyMap()
@@ -109,6 +113,7 @@ class VendorCrossAnalyzer(
 
             phaseIndexPartitions(ctx)
             phaseInspectApks(ctx)
+            phaseRunDeepCameraScan(ctx)
             phaseResolveElfGraph(ctx)
             phaseScanVintfAndHals(ctx)
             phaseScanConfigsAndProps(ctx)
@@ -363,10 +368,27 @@ class VendorCrossAnalyzer(
         }
     }
 
+    private suspend fun phaseRunDeepCameraScan(ctx: ScanContext) {
+        onProgress(ScanProgress(true, "Scan profond capteurs, lens & features…", "${ctx.srcVendor}/lib64/camera", 0.36f, ctx.deps.size))
+        val deep = DeepCameraAnalyzer(root, onLog)
+        val out = deep.runDeepScan(
+            srcSys = ctx.srcSys,
+            srcVendor = ctx.srcVendor,
+            dstVendor = ctx.dstVendor,
+            dstSys = ctx.dstSys,
+            deps = ctx.deps,
+            discoveredPackages = ctx.discoveredPackages,
+            onEnqueueElf = { lib, parent -> ctx.elfQueue.add(lib to parent) }
+        )
+        ctx.extraPartitions.addAll(out.extraPartitionsFound)
+        ctx.deviceFeatureFlags.addAll(out.deviceFeatureFlags)
+        ctx.platformComparison = out.platformComparison
+    }
+
     private suspend fun phaseResolveElfGraph(ctx: ScanContext) {
-        onProgress(ScanProgress(true, "Résolution ELF & DT_NEEDED…", "Graphe de dépendances…", 0.42f, ctx.deps.size))
+        onProgress(ScanProgress(true, "Résolution ELF & DT_NEEDED…", "Graphe de dépendances…", 0.48f, ctx.deps.size))
         val visited = mutableSetOf<String>()
-        val maxNodes = 180
+        val maxNodes = 450
 
         while (ctx.elfQueue.isNotEmpty() && visited.size < maxNodes) {
             val (rawName, parent) = ctx.elfQueue.poll() ?: break
@@ -919,6 +941,8 @@ class VendorCrossAnalyzer(
             "Analyse terminée : ${allDeps.size} éléments ($missing manquants, $mismatch divergents, $critical critiques, score $readinessScore%)"
         )
 
+        val featureDiagnostics = DeviceFeatureParser.buildFeatureDiagnostics(allDeps, ctx.deviceFeatureFlags)
+
         return FullAnalysisResult(
             summary = AnalysisSummary(
                 projectName = ctx.config.name,
@@ -931,6 +955,10 @@ class VendorCrossAnalyzer(
                 matchCount = match,
                 apkSummaries = ctx.apkSummaries,
                 warnings = ctx.warnings,
+                featureDiagnostics = featureDiagnostics,
+                platformComparison = ctx.platformComparison,
+                deviceFeatureFlags = ctx.deviceFeatureFlags.distinct(),
+                extraPartitionsScanned = ctx.extraPartitions.distinct(),
                 generatedSystemProp = genSysProp,
                 generatedSepolicyRule = genSepolicy,
                 generatedCustomizeSh = genCustomize,

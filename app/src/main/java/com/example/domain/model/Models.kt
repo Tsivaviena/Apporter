@@ -40,6 +40,13 @@ enum class DependencyKind(val label: String) {
     SYSCONFIG("Sysconfig"),
     PUBLIC_LIBRARIES("Public libs"),
     CAMERA_CONFIG("Config caméra"),
+    SENSOR_MODULE("Module capteur/lens"),
+    TUNING_DATA("Calibration / Tuning"),
+    DEVICE_FEATURE_XML("Device features XML"),
+    OVERLAY_RRO("Overlay RRO"),
+    MEDIA_CODEC("Media / Codec vidéo"),
+    DSP_FIRMWARE("DSP / Hexagon / AI"),
+    NATIVE_PLUGIN("Plugin caméra .so"),
     FRAMEWORK_JAR("Framework JAR"),
     SYSTEM_PROP("Propriété sys/vendor"),
     SELINUX_RULE("Règle SELinux")
@@ -154,6 +161,14 @@ data class ApkSummary(
     val error: String? = null
 )
 
+data class CameraFeatureDiagnostic(
+    val name: String,
+    val category: String,
+    val status: MatchStatus,
+    val detail: String,
+    val matchedCount: Int = 0
+)
+
 data class AnalysisSummary(
     val projectName: String = "",
     val timestamp: Long = 0L,
@@ -165,6 +180,10 @@ data class AnalysisSummary(
     val matchCount: Int = 0,
     val apkSummaries: List<ApkSummary> = emptyList(),
     val warnings: List<String> = emptyList(),
+    val featureDiagnostics: List<CameraFeatureDiagnostic> = emptyList(),
+    val platformComparison: String = "",
+    val deviceFeatureFlags: List<String> = emptyList(),
+    val extraPartitionsScanned: List<String> = emptyList(),
     val generatedSystemProp: String = "",
     val generatedSepolicyRule: String = "",
     val generatedCustomizeSh: String = "",

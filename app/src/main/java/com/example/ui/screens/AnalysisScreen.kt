@@ -216,6 +216,67 @@ fun AnalysisScreen(
                             MetricMiniTile(s.matchCount.toString(), "Identiques", StatusOk, Modifier.weight(1f))
                         }
 
+                        if (s.platformComparison.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = s.platformComparison,
+                                style = MonoSmallStyle,
+                                color = TextSecondary
+                            )
+                        }
+
+                        if (s.featureDiagnostics.isNotEmpty()) {
+                            var showDiagnostics by remember { mutableStateOf(false) }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { showDiagnostics = !showDiagnostics },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("toggle_lens_diagnostics"),
+                                border = BorderStroke(1.dp, IndigoVendor.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = if (showDiagnostics) {
+                                        "Masquer le diagnostic objectifs & modes"
+                                    } else {
+                                        "Diagnostic objectifs (lens) & modes (${s.featureDiagnostics.size})"
+                                    },
+                                    color = IndigoVendor,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            if (showDiagnostics) {
+                                Spacer(Modifier.height(8.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    s.featureDiagnostics.forEach { diag ->
+                                        val (dfg, dbg) = matchStatusColors(diag.status)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = diag.name,
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = diag.detail,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextSecondary
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            StatusPill(label = diag.status.label, foreground = dfg, background = dbg)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (s.warnings.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
                             Surface(

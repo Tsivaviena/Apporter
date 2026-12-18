@@ -2,10 +2,14 @@ package com.example
 
 import com.example.core.analyzer.PolicyAndScriptGenerator
 import com.example.core.builder.MagiskModuleZipBuilder
+import com.example.core.parser.ApkInspector
 import com.example.core.parser.AxmlManifestParser
+import com.example.core.parser.DeviceFeatureParser
 import com.example.core.parser.ElfParser
 import com.example.core.parser.VintfParser
 import com.example.domain.model.AnalysisLayer
+import com.example.domain.model.AnalysisSummary
+import com.example.domain.model.CameraFeatureDiagnostic
 import com.example.domain.model.DependencyItem
 import com.example.domain.model.DependencyKind
 import com.example.domain.model.MatchStatus
@@ -228,5 +232,120 @@ class MagiskPortCoreTest {
         } finally {
             temp.delete()
         }
+    }
+
+    @Test
+    fun apkInspector_scanTextForHintsDetectsLoadLibraryDlopenPropsConfigsAndFeatures() {
+        val sample = """
+            System.loadLibrary("mialgo_engine");
+            dlopen("/vendor/lib64/libarcsoft_hdr.so");
+            prop = vendor.camera.aux.packagelist;
+            hal = vendor.xiaomi.hardware.campostproc@1.0;
+            cfg = /odm/etc/camera/tuning.bin;
+            flag = support_camera_ultra_wide;
+        """.trimIndent()
+
+        val result = ApkInspector.scanTextForHints(sample)
+        assertTrue(result.dexLibHints.contains("libmialgo_engine.so"))
+        assertTrue(result.dexLibHints.contains("libarcsoft_hdr.so"))
+        assertTrue(result.propHints.contains("vendor.camera.aux.packagelist"))
+        assertTrue(result.halHints.contains("vendor.xiaomi.hardware.campostproc@1.0"))
+        assertTrue(result.configPathHints.contains("/odm/etc/camera/tuning.bin"))
+        assertTrue(result.featureHints.contains("support_camera_ultra_wide"))
+    }
+
+    @Test
+    fun deviceFeatureParser_parsesCameraFlagsAndBuildsLensDiagnostics() {
+        val xml = """
+            <features>
+                <bool name="support_camera_ultra_wide">true</bool>
+                <bool name="support_leica_watermark">true</bool>
+                <integer name="camera_supported_ai_scene">1</integer>
+                <string name="camera_zoom_ratio">0.6,1,2,5</string>
+                <bool name="support_nfc">true</bool>
+            </features>
+        """.trimIndent()
+
+        val flags = DeviceFeatureParser.parseCameraFlags(xml)
+        assertEquals(4, flags.size)
+        assertTrue(flags.any { it.name == "support_camera_ultra_wide" && it.value == "true" })
+        assertTrue(flags.any { it.name == "support_leica_watermark" })
+        assertFalse(flags.any { it.name == "support_nfc" })
+
+        val deps = listOf(
+            DependencyItem(
+                id = "a1",
+                name = "vendor.camera.aux.packagelist",
+                layer = AnalysisLayer.CONFIG_XML,
+                kind = DependencyKind.SYSTEM_PROP,
+                status = MatchStatus.MATCH,
+                risk = RiskLevel.LOW,
+                sourcePath = "/src/vendor/build.prop",
+                targetPath = "/vendor/build.prop",
+                magiskRelativePath = "system.prop"
+            ),
+            DependencyItem(
+                id = "a2",
+                name = "com.qti.sensor.ov8856.so",
+                layer = AnalysisLayer.ELF_LIB,
+                kind = DependencyKind.SENSOR_MODULE,
+                status = MatchStatus.MISSING,
+                risk = RiskLevel.HIGH,
+                sourcePath = "/src/vendor/lib64/camera/com.qti.sensor.ov8856.so",
+                targetPath = "/vendor/lib64/camera/com.qti.sensor.ov8856.so",
+                magiskRelativePath = "system/vendor/lib64/camera/com.qti.sensor.ov8856.so"
+            )
+        )
+
+        val diagnostics = DeviceFeatureParser.buildFeatureDiagnostics(deps, flags.map { "${it.name}=${it.value}" })
+        assertEquals(14, diagnostics.size)
+        val auxDiag = diagnostics.first { it.name.contains("auxiliaires", ignoreCase = true) }
+        assertEquals(MatchStatus.MATCH, auxDiag.status)
+        val uwDiag = diagnostics.first { it.name.contains("Ultra grand-angle", ignoreCase = true) }
+        assertEquals(MatchStatus.MISSING, uwDiag.status)
+        val leicaDiag = diagnostics.first { it.name.contains("Leica", ignoreCase = true) }
+        assertEquals(MatchStatus.MATCH, leicaDiag.status)
+    }
+
+    @Test
+    fun policyGenerator_fullTextReportIncludesLensDiagnosticsAndDeviceFeatures() {
+        val summary = AnalysisSummary(
+            projectName = "Portage MiuiCamera",
+            readinessScore = 88,
+            totalCount = 2,
+            missingCount = 1,
+            matchCount = 1,
+            platformComparison = "Source: taro (SM8450) ↔ Cible: taro (SM8450)",
+            extraPartitionsScanned = listOf("system_ext", "product", "odm"),
+            deviceFeatureFlags = listOf("support_camera_ultra_wide=true", "support_leica_watermark=true"),
+            featureDiagnostics = listOf(
+                CameraFeatureDiagnostic(
+                    name = "Ultra grand-angle (UW)",
+                    category = "Objectif",
+                    status = MatchStatus.MISSING,
+                    detail = "1 élem. • 1 flag(s) • 1 manquant(s)",
+                    matchedCount = 2
+                )
+            )
+        )
+        val report = PolicyAndScriptGenerator.generateFullTextReport(
+            config = ProjectConfig(),
+            summary = summary,
+            items = emptyList(),
+            moduleProp = "id=miui_camera_port",
+            systemProp = "vendor.camera.aux.packagelist=com.android.camera",
+            sepolicyRule = "",
+            customizeSh = "",
+            moduleZipPath = "/sdcard/APPORTER/miui_camera_port_v1.0.zip",
+            moduleSha256 = "abcdef",
+            moduleSizeBytes = 2048L
+        )
+        assertTrue(report.contains("Plateforme / SoC"))
+        assertTrue(report.contains("taro (SM8450)"))
+        assertTrue(report.contains("system_ext"))
+        assertTrue(report.contains("DIAGNOSTIC DES OBJECTIFS"))
+        assertTrue(report.contains("Ultra grand-angle (UW)"))
+        assertTrue(report.contains("DRAPEAUX DEVICE_FEATURES"))
+        assertTrue(report.contains("support_leica_watermark=true"))
     }
 }

@@ -303,6 +303,12 @@ object PolicyAndScriptGenerator {
         sb.appendLine("Vendor source       : ${config.sourceVendorRoot}")
         sb.appendLine("Vendor cible        : ${config.targetVendorRoot}")
         sb.appendLine("Système cible       : ${config.targetSystemRoot}")
+        if (summary?.extraPartitionsScanned?.isNotEmpty() == true) {
+            sb.appendLine("Partitions extra    : ${summary.extraPartitionsScanned.joinToString(", ")}")
+        }
+        if (summary?.platformComparison?.isNotBlank() == true) {
+            sb.appendLine("Plateforme / SoC    : ${summary.platformComparison}")
+        }
         sb.appendLine()
 
         val includedCount = items.count { it.included }
@@ -323,6 +329,31 @@ object PolicyAndScriptGenerator {
         sb.appendLine("Divergents          : $mismatchCount")
         sb.appendLine("Identiques          : $matchCount")
         sb.appendLine()
+
+        val diagnostics = summary?.featureDiagnostics.orEmpty()
+        if (diagnostics.isNotEmpty()) {
+            sb.appendLine("DIAGNOSTIC DES OBJECTIFS (LENS) & FONCTIONNALITÉS CAMÉRA")
+            sb.appendLine(subSep)
+            diagnostics.forEach { d ->
+                val tag = when (d.status) {
+                    MatchStatus.MATCH -> "PRET     "
+                    MatchStatus.MISSING -> "MANQUANT "
+                    MatchStatus.MISMATCH -> "DIVERGENT"
+                    MatchStatus.CRITICAL_CONFLICT -> "CRITIQUE "
+                    MatchStatus.EXTERNAL_REF -> "VENDOR   "
+                }
+                sb.appendLine("  [$tag] [${d.category}] ${d.name} — ${d.detail}")
+            }
+            sb.appendLine()
+        }
+
+        val devFlags = summary?.deviceFeatureFlags.orEmpty()
+        if (devFlags.isNotEmpty()) {
+            sb.appendLine("DRAPEAUX DEVICE_FEATURES CAMÉRA / LENS (${devFlags.size})")
+            sb.appendLine(subSep)
+            devFlags.forEach { flag -> sb.appendLine("  - $flag") }
+            sb.appendLine()
+        }
 
         val warnings = summary?.warnings.orEmpty()
         if (warnings.isNotEmpty()) {

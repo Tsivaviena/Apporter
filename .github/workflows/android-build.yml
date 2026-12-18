@@ -27,8 +27,21 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Configurer le SDK Android
-        uses: android-actions/setup-android@v3
+      - name: Préparer le SDK Android et accepter les licences
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "::error::SDK Android introuvable dans $SDK_DIR"
+            exit 1
+          fi
+          mkdir -p "$SDK_DIR/licenses"
+          touch "$SDK_DIR/licenses/android-sdk-license" "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" >> "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" >> "$SDK_DIR/licenses/android-sdk-preview-license"
+          echo "SDK prêt dans $SDK_DIR"
+          ls -la "$SDK_DIR/platforms" || true
 
       - name: Vérifier / générer le keystore de debug local pour CI
         run: |
