@@ -137,7 +137,11 @@ data class DependencyItem(
     val dtNeeded: List<String> = emptyList(),
     val note: String = "",
     val included: Boolean = true,
-    val virtualContent: String? = null
+    val virtualContent: String? = null,
+    val decisionLabel: String = "",
+    val decisionReason: String = "",
+    val isSymlink: Boolean = false,
+    val symlinkTarget: String = ""
 )
 
 data class ApkSummary(
@@ -158,7 +162,11 @@ data class ApkSummary(
     val propHints: List<String>,
     val isPrivileged: Boolean,
     val exists: Boolean,
-    val error: String? = null
+    val error: String? = null,
+    val roleLabel: String = "",
+    val roleDescription: String = "",
+    val roleCriticality: String = "",
+    val collisionWarning: String = ""
 )
 
 data class CameraFeatureDiagnostic(
@@ -168,6 +176,12 @@ data class CameraFeatureDiagnostic(
     val detail: String,
     val matchedCount: Int = 0
 )
+
+enum class BootloopVerdict(val label: String) {
+    SAFE("SÛR — Sans risque de bootloop"),
+    CAUTION("PRUDENCE — Vérifier les points signalés"),
+    RISKY("RISQUÉ — Conflits critiques détectés")
+}
 
 data class AnalysisSummary(
     val projectName: String = "",
@@ -187,7 +201,13 @@ data class AnalysisSummary(
     val generatedSystemProp: String = "",
     val generatedSepolicyRule: String = "",
     val generatedCustomizeSh: String = "",
-    val generatedReplacePaths: List<String> = emptyList()
+    val generatedReplacePaths: List<String> = emptyList(),
+    val bootloopVerdict: BootloopVerdict = BootloopVerdict.CAUTION,
+    val bootloopReasons: List<String> = emptyList(),
+    val decisionActions: List<String> = emptyList(),
+    val detectedSoc: String = "Inconnu",
+    val detectedOem: String = "Générique",
+    val filteredOutNoiseCount: Int = 0
 )
 
 data class ScanProgress(

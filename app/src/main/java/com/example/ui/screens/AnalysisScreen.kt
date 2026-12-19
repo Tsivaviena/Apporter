@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.AnalysisLayer
 import com.example.domain.model.AnalysisSummary
+import com.example.domain.model.BootloopVerdict
 import com.example.domain.model.DependencyItem
 import com.example.domain.model.MatchStatus
 import com.example.ui.components.MetricMiniTile
@@ -216,13 +217,139 @@ fun AnalysisScreen(
                             MetricMiniTile(s.matchCount.toString(), "Identiques", StatusOk, Modifier.weight(1f))
                         }
 
+                        Spacer(Modifier.height(10.dp))
+                        val (vFg, vBg) = when (s.bootloopVerdict) {
+                            BootloopVerdict.SAFE -> StatusOk to StatusOk.copy(alpha = 0.14f)
+                            BootloopVerdict.CAUTION -> StatusWarn to StatusWarnBg
+                            BootloopVerdict.RISKY -> StatusError to StatusError.copy(alpha = 0.14f)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = vBg,
+                            border = BorderStroke(1.dp, vFg.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = s.bootloopVerdict.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = vFg
+                                )
+                                if (s.detectedSoc.isNotBlank() || s.filteredOutNoiseCount > 0) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "SoC : ${s.detectedSoc} • ${s.detectedOem}" +
+                                            if (s.filteredOutNoiseCount > 0) " • ${s.filteredOutNoiseCount} bruit(s) filtré(s)" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                                if (s.bootloopReasons.isNotEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    s.bootloopReasons.take(3).forEach { reason ->
+                                        Text(
+                                            text = "• $reason",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (s.platformComparison.isNotBlank()) {
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(8.dp))
                             Text(
                                 text = s.platformComparison,
                                 style = MonoSmallStyle,
                                 color = TextSecondary
                             )
+                        }
+
+                        if (s.apkSummaries.isNotEmpty()) {
+                            var showApkRoles by remember { mutableStateOf(false) }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { showApkRoles = !showApkRoles },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("toggle_apk_roles"),
+                                border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = if (showApkRoles) {
+                                        "Masquer le rôle des APKs"
+                                    } else {
+                                        "Rôle des APKs analysées (${s.apkSummaries.size})"
+                                    },
+                                    color = CyanPrimary,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            if (showApkRoles) {
+                                Spacer(Modifier.height(8.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    s.apkSummaries.forEach { apk ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (apk.collisionWarning.isNotBlank()) StatusWarn.copy(alpha = 0.55f) else SlateBorder
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = apk.path.substringAfterLast('/'),
+                                                        style = MonoSmallStyle.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    if (apk.roleCriticality.isNotBlank()) {
+                                                        StatusPill(
+                                                            label = apk.roleCriticality,
+                                                            foreground = if (apk.roleCriticality == "INDISPENSABLE") StatusOk else CyanPrimary,
+                                                            background = CyanContainer
+                                                        )
+                                                    }
+                                                }
+                                                if (apk.roleLabel.isNotBlank()) {
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Text(
+                                                        text = apk.roleLabel,
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                        color = CyanPrimary
+                                                    )
+                                                }
+                                                if (apk.roleDescription.isNotBlank()) {
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Text(
+                                                        text = apk.roleDescription,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = TextSecondary
+                                                    )
+                                                }
+                                                if (apk.collisionWarning.isNotBlank()) {
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text(
+                                                        text = "⚠ ${apk.collisionWarning}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = StatusWarn
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (s.featureDiagnostics.isNotEmpty()) {
@@ -564,6 +691,23 @@ private fun DependencyDetailSheet(
                 label = "Risque ${item.risk.label}",
                 foreground = riskLevelColor(item.risk),
                 background = riskLevelColor(item.risk).copy(alpha = 0.14f)
+            )
+        }
+        if (item.decisionLabel.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Décision auto : ${item.decisionLabel}" +
+                    if (item.decisionReason.isNotBlank()) " — ${item.decisionReason}" else "",
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = CyanPrimary
+            )
+        }
+        if (item.isSymlink) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Lien symbolique → ${item.symlinkTarget.ifBlank { "(cible non résolue)" }}",
+                style = MonoSmallStyle,
+                color = IndigoVendor
             )
         }
         if (item.note.isNotBlank()) {

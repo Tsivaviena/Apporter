@@ -55,7 +55,11 @@ private class ScanContext(
     var dstVendorLib64Index: Map<String, Long> = emptyMap()
     var dstVendorLib32Index: Map<String, Long> = emptyMap()
     var srcSysLib64Index: Map<String, Long> = emptyMap()
+    var srcSysLib32Index: Map<String, Long> = emptyMap()
     var dstSysLib64Index: Map<String, Long> = emptyMap()
+    var extraLib64Indexes: List<Pair<String, Map<String, Long>>> = emptyList()
+    val bundledLibNames = linkedSetOf<String>()
+    var filteredNoiseCount: Int = 0
 }
 
 /**
@@ -147,12 +151,25 @@ class VendorCrossAnalyzer(
         ctx.dstVendorLib64Index = if (ctx.dstVendorExists) root.listFilesWithSizes("${ctx.dstVendor}/lib64", 3, "*.so") else emptyMap()
         ctx.dstVendorLib32Index = if (ctx.dstVendorExists) root.listFilesWithSizes("${ctx.dstVendor}/lib", 3, "*.so") else emptyMap()
         ctx.srcSysLib64Index = if (ctx.srcSysExists) root.listFilesWithSizes("${ctx.srcSys}/lib64", 3, "*.so") else emptyMap()
+        ctx.srcSysLib32Index = if (ctx.srcSysExists) root.listFilesWithSizes("${ctx.srcSys}/lib", 3, "*.so") else emptyMap()
         ctx.dstSysLib64Index = root.listFilesWithSizes("${ctx.dstSys}/lib64", 3, "*.so")
+
+        val unpackerRoot = ctx.srcVendor.substringBeforeLast('/', "")
+        if (unpackerRoot.isNotEmpty()) {
+            ctx.extraLib64Indexes = listOf("system_ext", "product", "odm").mapNotNull { part ->
+                val partLib64 = "$unpackerRoot/$part/lib64"
+                if (root.dirExists(partLib64)) {
+                    part to root.listFilesWithSizes(partLib64, 3, "*.so")
+                } else {
+                    null
+                }
+            }
+        }
 
         onLog(
             LogLevel.OK,
             "INDEX",
-            "Libs indexées — vendor src(64): ${ctx.srcVendorLib64Index.size}, cible(64): ${ctx.dstVendorLib64Index.size}, sys src(64): ${ctx.srcSysLib64Index.size}"
+            "Libs indexées — vendor src(64): ${ctx.srcVendorLib64Index.size}, cible(64): ${ctx.dstVendorLib64Index.size}, sys src(64): ${ctx.srcSysLib64Index.size}, extra: ${ctx.extraLib64Indexes.sumOf { it.second.size }}"
         )
     }
 
@@ -209,7 +226,7 @@ class VendorCrossAnalyzer(
         val apkDir = apkPath.substringBeforeLast('/')
         val relMagisk = toMagiskPath(apkPath, ctx.srcSys, ctx.srcVendor)
         val targetApkPath = toTargetSystemPath(apkPath, ctx.srcSys, ctx.dstSys)
-        val apkSeCtx = root.seContext(apkPath).ifBlank { "u:object_r:system_file:s0" }
+        val apkSeCtx = PortingDecisionEngine.resolveCanonicalSeContext(relMagisk)
 
         val localApk = File(ctx.tempDir, "apk_${idx}_$apkName")
         val copied = root.copyToLocalFile(apkPath, localApk)
@@ -224,14 +241,33 @@ class VendorCrossAnalyzer(
             null
         }
 
-        val siblingLibFiles = root.findFiles("$apkDir/lib", maxDepth = 3, namePattern = "*.so")
-        val oatFiles = root.findFiles("$apkDir/oat", maxDepth = 4)
+        // Ne JAMAIS scanner /system/framework/oat ou /system/framework/lib comme si c'était le dossier dédié de l'APK !
+        val isDedicatedDir = isDedicatedApkFolder(apkDir)
+        val siblingLibFiles = if (isDedicatedDir) {
+            (root.findFilesAndSymlinks("$apkDir/lib", maxDepth = 4, namePattern = "*.so") +
+                root.findFilesAndSymlinks("$apkDir/lib64", maxDepth = 4, namePattern = "*.so"))
+                .distinct()
+        } else {
+            emptyList()
+        }
+        val oatFiles = if (isDedicatedDir) {
+            root.findFiles("$apkDir/oat", maxDepth = 4)
+        } else {
+            emptyList()
+        }
+
+        // Indexer immédiatement les libs embarquées et adjacentes pour éviter les faux "introuvables"
+        siblingLibFiles.forEach { ctx.bundledLibNames.add(it.substringAfterLast('/').lowercase(Locale.ROOT)) }
+        inspection?.embeddedLibs?.forEach { ctx.bundledLibNames.add(it.substringAfterLast('/').lowercase(Locale.ROOT)) }
+        inspection?.featureHints?.forEach { hint ->
+            if (hint.contains('=')) ctx.deviceFeatureFlags.add(hint)
+        }
 
         val manifest = inspection?.manifest
         val pkg = manifest?.packageName.orEmpty()
         if (pkg.isNotBlank()) ctx.discoveredPackages.add(pkg)
         manifest?.usesLibraries?.let { ctx.discoveredUsesLibs.addAll(it) }
-        manifest?.usesNativeLibraries?.forEach { ctx.elfQueue.add(it to apkName) }
+        manifest?.usesNativeLibraries?.forEach { ctx.elfQueue.add(it to "uses-native:$apkName") }
         inspection?.dexLibHints?.forEach { ctx.elfQueue.add(it to apkName) }
         inspection?.halHints?.let { ctx.discoveredHalHints.addAll(it) }
         inspection?.propHints?.let { ctx.discoveredPropHints.addAll(it) }
@@ -334,7 +370,15 @@ class VendorCrossAnalyzer(
     ) {
         siblingLibFiles.forEach { libPath ->
             val libName = libPath.substringAfterLast('/')
-            val libSize = root.fileSize(libPath)
+            val isLink = root.isSymlink(libPath)
+            val linkTarget = if (isLink) root.resolveSymlink(libPath) else ""
+            val resolvedSrcPath = if (isLink && linkTarget.isNotBlank()) {
+                resolveSourceSymlinkTarget(ctx, libPath, linkTarget)
+            } else {
+                libPath
+            }
+            val effectiveReadPath = if (resolvedSrcPath.isNotBlank() && root.fileExists(resolvedSrcPath)) resolvedSrcPath else libPath
+            val libSize = root.fileSize(effectiveReadPath)
             val libRel = toMagiskPath(libPath, ctx.srcSys, ctx.srcVendor)
             val libTarget = toTargetSystemPath(libPath, ctx.srcSys, ctx.dstSys)
             val libAbi = when {
@@ -342,29 +386,85 @@ class VendorCrossAnalyzer(
                 libPath.contains("/arm/") || libPath.contains("/armeabi") -> "armeabi-v7a"
                 else -> ""
             }
-            val dtNeeded = readDtNeeded(libPath)
+            val dtNeeded = if (libSize > 0L) readDtNeeded(effectiveReadPath) else emptyList()
             dtNeeded.forEach { ctx.elfQueue.add(it to libName) }
+            if (isLink && linkTarget.isNotBlank()) {
+                ctx.elfQueue.add(linkTarget.substringAfterLast('/') to libName)
+            }
+
+            val dstExists = root.fileExistsOrSymlink(libTarget)
+            val dstSize = if (dstExists) root.fileSize(libTarget) else 0L
+            val srcSha = if (!isLink && libSize in 1L..(32L * 1024 * 1024)) root.sha256(effectiveReadPath) else ""
+            val dstSha = if (dstExists && !isLink && srcSha.isNotEmpty() && dstSize == libSize) root.sha256(libTarget) else ""
+            val status = when {
+                !dstExists -> MatchStatus.MISSING
+                srcSha.isNotEmpty() && srcSha == dstSha -> MatchStatus.MATCH
+                libSize > 0 && libSize == dstSize -> MatchStatus.MATCH
+                else -> MatchStatus.MISMATCH
+            }
+
+            // Si c'est un symlink vers /system/lib64/..., vérifier que le fichier réel est bien copiable
+            val packSource = if (isLink && resolvedSrcPath.isNotBlank() && root.fileExists(resolvedSrcPath)) {
+                resolvedSrcPath
+            } else {
+                libPath
+            }
 
             ctx.deps["siblib:$libPath"] = DependencyItem(
                 id = "siblib:$libPath",
                 name = libName,
                 layer = AnalysisLayer.ELF_LIB,
                 kind = DependencyKind.SIBLING_LIB,
-                status = MatchStatus.MISSING,
-                risk = RiskLevel.HIGH,
-                sourcePath = libPath,
+                status = status,
+                risk = if (status == MatchStatus.MISSING) RiskLevel.HIGH else RiskLevel.LOW,
+                sourcePath = packSource,
                 targetPath = libTarget,
                 magiskRelativePath = libRel,
                 sourceSize = libSize,
-                sourceSha256 = root.sha256(libPath),
+                targetSize = dstSize,
+                sourceSha256 = srcSha,
+                targetSha256 = dstSha,
                 abi = libAbi,
-                seContext = root.seContext(libPath).ifBlank { apkSeCtx },
+                seContext = PortingDecisionEngine.resolveCanonicalSeContext(libRel, apkSeCtx),
                 fileMode = "0644",
                 requiredBy = listOf(apkName),
                 dtNeeded = dtNeeded,
-                note = "Bibliothèque native située dans le sous-dossier de $apkName.",
-                included = true
+                isSymlink = isLink,
+                symlinkTarget = linkTarget,
+                note = if (isLink) {
+                    "Lien symbolique dans le sous-dossier de $apkName → ${linkTarget.ifBlank { "cible inconnue" }}."
+                } else {
+                    "Bibliothèque native située dans le sous-dossier de $apkName."
+                },
+                included = status != MatchStatus.MATCH && (!isLink || root.fileExists(packSource))
             )
+        }
+    }
+
+    private fun isDedicatedApkFolder(apkDir: String): Boolean {
+        val norm = apkDir.trimEnd('/').lowercase(Locale.ROOT)
+        return !norm.endsWith("/framework") &&
+            !norm.endsWith("/priv-app") &&
+            !norm.endsWith("/app") &&
+            !norm.endsWith("/system") &&
+            !norm.endsWith("/vendor") &&
+            !norm.endsWith("/product") &&
+            !norm.endsWith("/system_ext") &&
+            !norm.endsWith("/odm")
+    }
+
+    private fun resolveSourceSymlinkTarget(ctx: ScanContext, linkPath: String, target: String): String {
+        return when {
+            target.startsWith("/system/") -> "${ctx.srcSys}/${target.removePrefix("/system/")}"
+            target.startsWith("/vendor/") -> "${ctx.srcVendor}/${target.removePrefix("/vendor/")}"
+            target.startsWith("/") -> {
+                val unpackerRoot = ctx.srcVendor.substringBeforeLast('/', "")
+                if (unpackerRoot.isNotEmpty()) "$unpackerRoot$target" else target
+            }
+            else -> {
+                val parent = linkPath.substringBeforeLast('/', "")
+                if (parent.isNotEmpty()) "$parent/$target" else target
+            }
         }
     }
 
@@ -415,19 +515,33 @@ class VendorCrossAnalyzer(
         parent: String,
         visited: Set<String>
     ) {
+        val key = libName.lowercase(Locale.ROOT)
+        // Si cette bibliothèque est déjà incluse comme lib adjacente/embarquée d'une APK, inutile de la recenser comme "introuvable"
+        if (key in ctx.bundledLibNames) {
+            ctx.filteredNoiseCount++
+            return
+        }
+
         val srcVendorMatch = findInIndex(ctx.srcVendorLib64Index, libName)
         val srcSysMatch = findInIndex(ctx.srcSysLib64Index, libName)
         val srcVendor32Match = findInIndex(ctx.srcVendorLib32Index, libName)
+        val srcSys32Match = findInIndex(ctx.srcSysLib32Index, libName)
+        val extraMatch = ctx.extraLib64Indexes.firstNotNullOfOrNull { (part, idx) ->
+            findInIndex(idx, libName)?.let { Triple(part, it.first, it.second) }
+        }
 
         val dstVendorMatch = findInIndex(ctx.dstVendorLib64Index, libName)
         val dstSysMatch = findInIndex(ctx.dstSysLib64Index, libName)
         val dstVendor32Match = findInIndex(ctx.dstVendorLib32Index, libName)
 
-        val isVendorSource = srcVendorMatch != null || (srcSysMatch == null && srcVendor32Match != null)
+        val isVendorSource = srcVendorMatch != null || (srcSysMatch == null && extraMatch == null && srcVendor32Match != null)
+        val unpackerRoot = ctx.srcVendor.substringBeforeLast('/', "")
         val chosenSrcPath = when {
             srcVendorMatch != null -> "${ctx.srcVendor}/lib64/${srcVendorMatch.first}"
             srcSysMatch != null -> "${ctx.srcSys}/lib64/${srcSysMatch.first}"
+            extraMatch != null && unpackerRoot.isNotEmpty() -> "$unpackerRoot/${extraMatch.first}/lib64/${extraMatch.second}"
             srcVendor32Match != null -> "${ctx.srcVendor}/lib/${srcVendor32Match.first}"
+            srcSys32Match != null -> "${ctx.srcSys}/lib/${srcSys32Match.first}"
             else -> ""
         }
         val chosenDstPath = when {
@@ -438,18 +552,20 @@ class VendorCrossAnalyzer(
             dstVendor32Match != null -> "${ctx.dstVendor}/lib/${dstVendor32Match.first}"
             isVendorSource && srcVendorMatch != null -> "${ctx.dstVendor}/lib64/${srcVendorMatch.first}"
             isVendorSource && srcVendor32Match != null -> "${ctx.dstVendor}/lib/${srcVendor32Match.first}"
+            extraMatch != null -> "/${extraMatch.first}/lib64/${extraMatch.second}"
             srcSysMatch != null -> "${ctx.dstSys}/lib64/${srcSysMatch.first}"
+            srcSys32Match != null -> "${ctx.dstSys}/lib/${srcSys32Match.first}"
             else -> ""
         }
 
-        val srcSize = srcVendorMatch?.second ?: srcSysMatch?.second ?: srcVendor32Match?.second ?: 0L
+        val srcSize = srcVendorMatch?.second ?: srcSysMatch?.second ?: extraMatch?.third ?: srcVendor32Match?.second ?: srcSys32Match?.second ?: 0L
         val dstSize = dstVendorMatch?.second ?: dstSysMatch?.second ?: dstVendor32Match?.second ?: 0L
         val hasSrc = chosenSrcPath.isNotEmpty()
         val hasDst = dstVendorMatch != null || dstSysMatch != null || dstVendor32Match != null
 
         var srcSha = ""
         var dstSha = ""
-        var elfAbi = if (srcVendor32Match != null && srcVendorMatch == null && srcSysMatch == null) "armeabi-v7a" else "arm64-v8a"
+        var elfAbi = if (srcVendorMatch == null && srcSysMatch == null && extraMatch == null && (srcVendor32Match != null || srcSys32Match != null)) "armeabi-v7a" else "arm64-v8a"
         var dtNeeded = emptyList<String>()
         var seCtx = ""
 
@@ -495,6 +611,8 @@ class VendorCrossAnalyzer(
         val magiskRel = when {
             !hasSrc -> ""
             isVendorSource -> "system/vendor/${chosenSrcPath.removePrefix("${ctx.srcVendor}/")}"
+            extraMatch != null && unpackerRoot.isNotEmpty() && chosenSrcPath.startsWith("$unpackerRoot/") ->
+                "system/${chosenSrcPath.removePrefix("$unpackerRoot/")}"
             else -> "system/${chosenSrcPath.removePrefix("${ctx.srcSys}/")}"
         }
 
@@ -513,7 +631,7 @@ class VendorCrossAnalyzer(
             sourceSha256 = srcSha,
             targetSha256 = dstSha,
             abi = elfAbi,
-            seContext = seCtx.ifBlank { if (isVendorSource) "u:object_r:same_process_hal_file:s0" else "u:object_r:system_file:s0" },
+            seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel, seCtx),
             fileMode = "0644",
             requiredBy = listOf(parent),
             dtNeeded = dtNeeded,
@@ -604,66 +722,86 @@ class VendorCrossAnalyzer(
         if (!ctx.srcVendorExists) return
 
         val hwBins = root.findFiles("${ctx.srcVendor}/bin/hw", 2).filter { path ->
-            val lower = path.lowercase(Locale.ROOT)
-            lower.contains("camera") || lower.contains("xiaomi") || lower.contains("mialgo") || lower.contains("bgservice")
+            PortingDecisionEngine.isCameraRelevantHal(path)
         }
         hwBins.forEach { binPath ->
             val rel = binPath.removePrefix("${ctx.srcVendor}/")
             val dstPath = "${ctx.dstVendor}/$rel"
             val dstExists = root.fileExists(dstPath)
+            val srcSize = root.fileSize(binPath)
+            val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+            val srcSha = if (dstExists) root.sha256(binPath) else ""
+            val dstSha = if (dstExists) root.sha256(dstPath) else ""
             val status = when {
                 !dstExists -> MatchStatus.MISSING
-                root.sha256(binPath) == root.sha256(dstPath) -> MatchStatus.MATCH
+                srcSha.isNotEmpty() && srcSha == dstSha -> MatchStatus.MATCH
                 else -> MatchStatus.MISMATCH
             }
+            val magiskRel = "system/vendor/$rel"
             ctx.deps["hwbin:$binPath"] = DependencyItem(
                 id = "hwbin:$binPath",
                 name = binPath.substringAfterLast('/'),
                 layer = AnalysisLayer.VINTF_HAL,
                 kind = DependencyKind.HW_BINARY,
                 status = status,
-                risk = if (status == MatchStatus.MISSING) RiskLevel.CRITICAL else RiskLevel.HIGH,
+                risk = if (status == MatchStatus.MISSING) RiskLevel.CRITICAL else RiskLevel.LOW,
                 sourcePath = binPath,
                 targetPath = dstPath,
-                magiskRelativePath = "system/vendor/$rel",
-                sourceSize = root.fileSize(binPath),
-                targetSize = if (dstExists) root.fileSize(dstPath) else 0L,
-                seContext = root.seContext(binPath).ifBlank { "u:object_r:hal_camera_default_exec:s0" },
+                magiskRelativePath = magiskRel,
+                sourceSize = srcSize,
+                targetSize = dstSize,
+                sourceSha256 = srcSha,
+                targetSha256 = dstSha,
+                seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel, fileMode = "0755"),
                 fileMode = "0755",
-                note = "Binaire de service HAL détecté dans vendor/bin/hw/.",
+                note = "Binaire de service HAL caméra détecté dans vendor/bin/hw/.",
                 included = status == MatchStatus.MISSING
             )
         }
 
         val initScripts = root.findFiles("${ctx.srcVendor}/etc/init", 2, "*.rc").filter { path ->
-            val lower = path.lowercase(Locale.ROOT)
-            lower.contains("camera") || lower.contains("xiaomi") || lower.contains("miui") || lower.contains("mialgo")
+            PortingDecisionEngine.isCameraRelevantHal(path)
         }
         initScripts.forEach { rcPath ->
             val rel = rcPath.removePrefix("${ctx.srcVendor}/")
             val dstPath = "${ctx.dstVendor}/$rel"
             val dstExists = root.fileExists(dstPath)
+            val srcSize = root.fileSize(rcPath)
+            val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+            val srcSha = if (dstExists) root.sha256(rcPath) else ""
+            val dstSha = if (dstExists) root.sha256(dstPath) else ""
+            val status = when {
+                !dstExists -> MatchStatus.MISSING
+                srcSha.isNotEmpty() && srcSha == dstSha -> MatchStatus.MATCH
+                srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
+                else -> MatchStatus.MISMATCH
+            }
+            val magiskRel = "system/vendor/$rel"
             ctx.deps["rc:$rcPath"] = DependencyItem(
                 id = "rc:$rcPath",
                 name = rcPath.substringAfterLast('/'),
                 layer = AnalysisLayer.VINTF_HAL,
                 kind = DependencyKind.INIT_RC,
-                status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
-                risk = RiskLevel.HIGH,
+                status = status,
+                risk = if (status == MatchStatus.MISSING) RiskLevel.HIGH else RiskLevel.MEDIUM,
                 sourcePath = rcPath,
                 targetPath = dstPath,
-                magiskRelativePath = "system/vendor/$rel",
-                sourceSize = root.fileSize(rcPath),
-                seContext = root.seContext(rcPath).ifBlank { "u:object_r:vendor_configs_file:s0" },
+                magiskRelativePath = magiskRel,
+                sourceSize = srcSize,
+                targetSize = dstSize,
+                sourceSha256 = srcSha,
+                targetSha256 = dstSha,
+                seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                 fileMode = "0644",
                 note = "Service init.rc déclenchant les daemons caméra/constructeur.",
-                included = !dstExists
+                included = status == MatchStatus.MISSING
             )
         }
     }
 
     private suspend fun phaseScanConfigsAndProps(ctx: ScanContext) {
         onProgress(ScanProgress(true, "Scan XML, permissions & props…", "${ctx.srcSys}/etc/", 0.78f, ctx.deps.size))
+        val targetOem = PortingDecisionEngine.detectTargetOem(ctx.apkSummaries)
         val keywords = (ctx.discoveredPackages.map { it.substringAfterLast('.').lowercase(Locale.ROOT) } +
             listOf("camera", "miui", "xiaomi", "mialgo")).distinct()
 
@@ -673,17 +811,26 @@ class VendorCrossAnalyzer(
                 .filter { path -> keywords.any { kw -> kw.length >= 4 && path.lowercase(Locale.ROOT).contains(kw) } }
                 .distinct()
 
-            permFiles.forEach { permPath ->
+            val keptPermFiles = permFiles.filter { path ->
+                val isForeign = PortingDecisionEngine.isUnrelatedOemConfig(path, targetOem)
+                if (isForeign) ctx.filteredNoiseCount++
+                !isForeign
+            }
+
+            keptPermFiles.forEach { permPath ->
                 val rel = permPath.removePrefix("${ctx.srcSys}/")
                 val dstPath = "${ctx.dstSys}/$rel"
                 val dstExists = root.fileExists(dstPath)
+                val srcSize = root.fileSize(permPath)
+                val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
                 val status = when {
                     !dstExists -> MatchStatus.MISSING
                     root.sha256(permPath) == root.sha256(dstPath) -> MatchStatus.MATCH
                     else -> MatchStatus.MISMATCH
                 }
-                ctx.deps["perm:$permPath"] = DependencyItem(
-                    id = "perm:$permPath",
+                val magiskRel = "system/$rel"
+                ctx.deps["perm:$magiskRel"] = DependencyItem(
+                    id = "perm:$magiskRel",
                     name = permPath.substringAfterLast('/'),
                     layer = AnalysisLayer.CONFIG_XML,
                     kind = DependencyKind.PRIVAPP_PERMISSION,
@@ -691,128 +838,206 @@ class VendorCrossAnalyzer(
                     risk = RiskLevel.CRITICAL,
                     sourcePath = permPath,
                     targetPath = dstPath,
-                    magiskRelativePath = "system/$rel",
-                    sourceSize = root.fileSize(permPath),
-                    seContext = "u:object_r:system_file:s0",
+                    magiskRelativePath = magiskRel,
+                    sourceSize = srcSize,
+                    targetSize = dstSize,
+                    seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                     fileMode = "0644",
                     note = "Indispensable pour éviter un bootloop PrivilegedPermissionException sur Android 9+.",
                     included = status != MatchStatus.MATCH
                 )
             }
 
+            // Synthèse automatique d'une whitelist privapp-permissions propre pour l'app caméra principale si absente
+            val privCamApk = ctx.apkSummaries.firstOrNull {
+                it.exists && it.isPrivileged && it.packageName.contains("camera", ignoreCase = true)
+            }
+            val hasDedicatedPrivappXml = keptPermFiles.any {
+                val l = it.lowercase(Locale.ROOT)
+                l.contains("privapp-permissions") && (l.contains("camera") || l.contains("miui"))
+            }
+            if (privCamApk != null && !hasDedicatedPrivappXml && privCamApk.permissions.isNotEmpty()) {
+                val synthesizedXml = PolicyAndScriptGenerator.generatePrivappPermissionsXml(
+                    privCamApk.packageName,
+                    privCamApk.permissions
+                )
+                val relXml = "system/etc/permissions/privapp-permissions-${privCamApk.packageName}.xml"
+                ctx.deps["virt:privapp_camera"] = DependencyItem(
+                    id = "virt:privapp_camera",
+                    name = "privapp-permissions-${privCamApk.packageName}.xml",
+                    layer = AnalysisLayer.CONFIG_XML,
+                    kind = DependencyKind.PRIVAPP_PERMISSION,
+                    status = MatchStatus.MISSING,
+                    risk = RiskLevel.CRITICAL,
+                    sourcePath = "Généré depuis le manifeste de ${privCamApk.path.substringAfterLast('/')}",
+                    targetPath = "${ctx.dstSys}/etc/permissions/privapp-permissions-${privCamApk.packageName}.xml",
+                    magiskRelativePath = relXml,
+                    seContext = "u:object_r:system_file:s0",
+                    fileMode = "0644",
+                    note = "Synthétisé automatiquement hors-ligne depuis les permissions déclarées afin d'empêcher tout bootloop PrivilegedPermissionException.",
+                    included = true,
+                    virtualContent = synthesizedXml
+                )
+            }
+
             root.findFiles("${ctx.srcSys}/etc/sysconfig", 2, "*.xml")
                 .filter { p -> val l = p.lowercase(Locale.ROOT); l.contains("camera") || l.contains("miui") || l.contains("xiaomi") }
+                .filter { p ->
+                    val foreign = PortingDecisionEngine.isUnrelatedOemConfig(p, targetOem)
+                    if (foreign) ctx.filteredNoiseCount++
+                    !foreign
+                }
                 .forEach { cfgPath ->
                     val rel = cfgPath.removePrefix("${ctx.srcSys}/")
                     val dstPath = "${ctx.dstSys}/$rel"
                     val dstExists = root.fileExists(dstPath)
-                    ctx.deps["syscfg:$cfgPath"] = DependencyItem(
-                        id = "syscfg:$cfgPath",
+                    val srcSize = root.fileSize(cfgPath)
+                    val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+                    val status = when {
+                        !dstExists -> MatchStatus.MISSING
+                        srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
+                        else -> MatchStatus.MISMATCH
+                    }
+                    val magiskRel = "system/$rel"
+                    ctx.deps["syscfg:$magiskRel"] = DependencyItem(
+                        id = "syscfg:$magiskRel",
                         name = cfgPath.substringAfterLast('/'),
                         layer = AnalysisLayer.CONFIG_XML,
                         kind = DependencyKind.SYSCONFIG,
-                        status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
+                        status = status,
                         risk = RiskLevel.MEDIUM,
                         sourcePath = cfgPath,
                         targetPath = dstPath,
-                        magiskRelativePath = "system/$rel",
-                        sourceSize = root.fileSize(cfgPath),
-                        seContext = "u:object_r:system_file:s0",
+                        magiskRelativePath = magiskRel,
+                        sourceSize = srcSize,
+                        targetSize = dstSize,
+                        seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                         fileMode = "0644",
                         note = "Configuration sysconfig système associée à l'application.",
-                        included = !dstExists
+                        included = status == MatchStatus.MISSING
                     )
                 }
 
-            val fwJars = root.findFiles("${ctx.srcSys}/framework", 1, "*.jar")
-            ctx.discoveredUsesLibs.forEach { libRef ->
-                val match = fwJars.firstOrNull {
-                    it.substringAfterLast('/').removeSuffix(".jar").equals(libRef, ignoreCase = true) ||
-                        it.lowercase(Locale.ROOT).contains(libRef.lowercase(Locale.ROOT))
+            val fwSearchDirs = buildList {
+                add("${ctx.srcSys}/framework" to "system/framework")
+                ctx.extraPartitions.forEach { part ->
+                    val pName = part.substringAfterLast('/')
+                    add("$part/framework" to "system/$pName/framework")
                 }
-                if (match != null) {
-                    val rel = match.removePrefix("${ctx.srcSys}/")
-                    val dstPath = "${ctx.dstSys}/$rel"
+            }
+            val fwJars = fwSearchDirs.flatMap { (dir, magBase) ->
+                if (root.dirExists(dir)) root.findFiles(dir, 1, "*.jar").map { it to magBase } else emptyList()
+            }
+            ctx.discoveredUsesLibs.forEach { libRef ->
+                val cleanRef = libRef.removeSuffix(".jar")
+                val matchPair = fwJars.firstOrNull { (path, _) ->
+                    val base = path.substringAfterLast('/').removeSuffix(".jar")
+                    base.equals(cleanRef, ignoreCase = true) || base.lowercase(Locale.ROOT).contains(cleanRef.lowercase(Locale.ROOT))
+                }
+                if (matchPair != null) {
+                    val (matchPath, magBase) = matchPair
+                    val jarName = matchPath.substringAfterLast('/')
+                    val magiskRel = "$magBase/$jarName"
+                    val dstPath = if (magBase == "system/framework") "${ctx.dstSys}/framework/$jarName" else "/${magBase.removePrefix("system/")}/$jarName"
                     val dstExists = root.fileExists(dstPath)
-                    ctx.deps["fw:$match"] = DependencyItem(
-                        id = "fw:$match",
-                        name = match.substringAfterLast('/'),
+                    val isCoreSystemJar = jarName.equals("org.apache.http.legacy.jar", ignoreCase = true)
+                    val srcSize = root.fileSize(matchPath)
+                    val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+                    val status = when {
+                        !dstExists -> MatchStatus.MISSING
+                        isCoreSystemJar -> MatchStatus.MATCH
+                        srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
+                        else -> MatchStatus.MISMATCH
+                    }
+                    ctx.deps["fw:$magiskRel"] = DependencyItem(
+                        id = "fw:$magiskRel",
+                        name = jarName,
                         layer = AnalysisLayer.CONFIG_XML,
                         kind = DependencyKind.FRAMEWORK_JAR,
-                        status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
-                        risk = RiskLevel.CRITICAL,
-                        sourcePath = match,
+                        status = status,
+                        risk = if (isCoreSystemJar && dstExists) RiskLevel.LOW else RiskLevel.HIGH,
+                        sourcePath = matchPath,
                         targetPath = dstPath,
-                        magiskRelativePath = "system/$rel",
-                        sourceSize = root.fileSize(match),
-                        seContext = "u:object_r:system_file:s0",
+                        magiskRelativePath = magiskRel,
+                        sourceSize = srcSize,
+                        targetSize = dstSize,
+                        seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                         fileMode = "0644",
-                        note = "Référencé par <uses-library android:name=\"$libRef\"/> dans le manifeste.",
-                        included = !dstExists
+                        note = if (isCoreSystemJar && dstExists) {
+                            "Bibliothèque système standard ($libRef) déjà fournie par la ROM cible — ne pas écraser."
+                        } else {
+                            "Référencé par <uses-library android:name=\"$libRef\"/> dans le manifeste."
+                        },
+                        included = status == MatchStatus.MISSING
+                    )
+                } else {
+                    ctx.deps["fw_missing:$cleanRef"] = DependencyItem(
+                        id = "fw_missing:$cleanRef",
+                        name = if (libRef.endsWith(".jar")) libRef else "$libRef.jar",
+                        layer = AnalysisLayer.CONFIG_XML,
+                        kind = DependencyKind.FRAMEWORK_JAR,
+                        status = MatchStatus.EXTERNAL_REF,
+                        risk = RiskLevel.LOW,
+                        sourcePath = "",
+                        targetPath = "${ctx.dstSys}/framework/$cleanRef.jar",
+                        magiskRelativePath = "",
+                        note = "Déclaré dans <uses-library android:name=\"$libRef\"/> mais absent des partitions framework inspectées (vérifier s'il est fourni en APEX ou optionnel).",
+                        included = false
                     )
                 }
             }
         }
 
-        scanPublicLibsCameraAndProps(ctx)
+        scanPublicLibsCameraAndProps(ctx, targetOem)
     }
 
-    private suspend fun scanPublicLibsCameraAndProps(ctx: ScanContext) {
+    private suspend fun scanPublicLibsCameraAndProps(ctx: ScanContext, targetOem: TargetOem) {
         val pubLibFiles = buildList {
             if (ctx.srcVendorExists) addAll(root.findFiles("${ctx.srcVendor}/etc", 1, "public.libraries*.txt"))
             if (ctx.srcSysExists) addAll(root.findFiles("${ctx.srcSys}/etc", 1, "public.libraries*.txt"))
+        }.filter { path ->
+            val foreign = PortingDecisionEngine.isUnrelatedOemConfig(path, targetOem)
+            if (foreign) ctx.filteredNoiseCount++
+            !foreign
         }
+
         pubLibFiles.forEach { pubPath ->
             val isVendor = pubPath.startsWith(ctx.srcVendor)
             val rel = if (isVendor) pubPath.removePrefix("${ctx.srcVendor}/") else pubPath.removePrefix("${ctx.srcSys}/")
             val dstPath = if (isVendor) "${ctx.dstVendor}/$rel" else "${ctx.dstSys}/$rel"
             val dstExists = root.fileExists(dstPath)
-            ctx.deps["publib:$pubPath"] = DependencyItem(
-                id = "publib:$pubPath",
+            val srcSize = root.fileSize(pubPath)
+            val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+            val status = when {
+                !dstExists -> MatchStatus.MISSING
+                srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
+                else -> MatchStatus.MISMATCH
+            }
+            val magiskRel = if (isVendor) "system/vendor/$rel" else "system/$rel"
+            ctx.deps["publib:$magiskRel"] = DependencyItem(
+                id = "publib:$magiskRel",
                 name = pubPath.substringAfterLast('/'),
                 layer = AnalysisLayer.CONFIG_XML,
                 kind = DependencyKind.PUBLIC_LIBRARIES,
-                status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
+                status = status,
                 risk = RiskLevel.HIGH,
                 sourcePath = pubPath,
                 targetPath = dstPath,
-                magiskRelativePath = if (isVendor) "system/vendor/$rel" else "system/$rel",
-                sourceSize = root.fileSize(pubPath),
-                seContext = if (isVendor) "u:object_r:vendor_configs_file:s0" else "u:object_r:system_file:s0",
+                magiskRelativePath = magiskRel,
+                sourceSize = srcSize,
+                targetSize = dstSize,
+                seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                 fileMode = "0644",
                 note = "Déclare les bibliothèques natives autorisées par le linker Android.",
-                included = !dstExists
+                included = status == MatchStatus.MISSING
             )
-        }
-
-        if (ctx.srcVendorExists) {
-            root.findFiles("${ctx.srcVendor}/etc/camera", 2).take(40).forEach { camPath ->
-                val rel = camPath.removePrefix("${ctx.srcVendor}/")
-                val dstPath = "${ctx.dstVendor}/$rel"
-                val dstExists = root.fileExists(dstPath)
-                ctx.deps["camcfg:$camPath"] = DependencyItem(
-                    id = "camcfg:$camPath",
-                    name = camPath.substringAfterLast('/'),
-                    layer = AnalysisLayer.CONFIG_XML,
-                    kind = DependencyKind.CAMERA_CONFIG,
-                    status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
-                    risk = RiskLevel.MEDIUM,
-                    sourcePath = camPath,
-                    targetPath = dstPath,
-                    magiskRelativePath = "system/vendor/$rel",
-                    sourceSize = root.fileSize(camPath),
-                    seContext = "u:object_r:vendor_configs_file:s0",
-                    fileMode = "0644",
-                    note = "Fichier de calibration ou profil caméra issu de vendor/etc/camera/.",
-                    included = !dstExists
-                )
-            }
         }
 
         val propText = buildString {
             if (ctx.srcSysExists) appendLine(root.readTextFile("${ctx.srcSys}/build.prop", 128 * 1024).orEmpty())
             if (ctx.srcVendorExists) appendLine(root.readTextFile("${ctx.srcVendor}/build.prop", 128 * 1024).orEmpty())
         }
+        val camPkg = ctx.discoveredPackages.firstOrNull { it.contains("camera", ignoreCase = true) } ?: "com.android.camera"
         propText.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains('=') }
@@ -822,15 +1047,26 @@ class VendorCrossAnalyzer(
                 val interesting = key.startsWith("persist.vendor.camera.") ||
                     key.startsWith("ro.miui.") ||
                     key.startsWith("ro.camera.") ||
+                    key == "vendor.camera.aux.packagelist" ||
                     key == "ro.product.mod_device" ||
-                    key == "ro.product.device" ||
                     ctx.discoveredPropHints.any { it.equals(key, ignoreCase = true) }
-                if (interesting) {
+                if (interesting && !ctx.deps.containsKey("prop:$key")) {
                     val currentVal = root.exec("getprop ${root.escapeShellArg(key)}", silent = true).stdout.trim()
+                    val isPkgList = key.contains("packagelist") || key.contains("privapp.list")
+                    val alreadySatisfied = if (isPkgList) {
+                        currentVal.split(',').any { it.trim().equals(camPkg, ignoreCase = true) }
+                    } else {
+                        currentVal == value
+                    }
                     val status = when {
+                        alreadySatisfied -> MatchStatus.MATCH
                         currentVal.isEmpty() -> MatchStatus.MISSING
-                        currentVal == value -> MatchStatus.MATCH
                         else -> MatchStatus.MISMATCH
+                    }
+                    val finalValue = if (isPkgList && currentVal.isNotEmpty() && !alreadySatisfied) {
+                        (currentVal.split(',').map { it.trim() } + camPkg).filter { it.isNotEmpty() }.distinct().joinToString(",")
+                    } else {
+                        value
                     }
                     ctx.deps["prop:$key"] = DependencyItem(
                         id = "prop:$key",
@@ -838,13 +1074,13 @@ class VendorCrossAnalyzer(
                         layer = AnalysisLayer.CONFIG_XML,
                         kind = DependencyKind.SYSTEM_PROP,
                         status = status,
-                        risk = if (key.contains("camera")) RiskLevel.MEDIUM else RiskLevel.LOW,
+                        risk = if (key.contains("camera") && status != MatchStatus.MATCH) RiskLevel.MEDIUM else RiskLevel.LOW,
                         sourcePath = "${ctx.srcSys}/build.prop",
                         targetPath = "getprop $key ($currentVal)",
                         magiskRelativePath = "system.prop",
                         note = "Source: $value • Cible: ${currentVal.ifEmpty { "(absente)" }}",
-                        included = status == MatchStatus.MISSING,
-                        virtualContent = "$key=$value"
+                        included = status == MatchStatus.MISSING || (isPkgList && !alreadySatisfied),
+                        virtualContent = "$key=$finalValue"
                     )
                 }
             }
@@ -858,22 +1094,20 @@ class VendorCrossAnalyzer(
             fcText.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .filter { line ->
-                    val lower = line.lowercase(Locale.ROOT)
-                    lower.contains("camera") || lower.contains("xiaomi") || lower.contains("mialgo")
-                }
+                .filter { line -> PortingDecisionEngine.isCameraRelevantHal(line) }
                 .take(40)
                 .forEachIndexed { idx, line ->
                     val parts = line.split(Regex("\\s+"))
                     val pattern = parts.firstOrNull().orEmpty()
                     val seCtx = parts.lastOrNull().orEmpty()
+                    val cleanName = PortingDecisionEngine.cleanSelinuxDisplayName(pattern)
                     ctx.deps["se_ctx:$idx:$pattern"] = DependencyItem(
                         id = "se_ctx:$idx:$pattern",
-                        name = pattern.substringAfterLast('/').ifEmpty { pattern },
+                        name = cleanName,
                         layer = AnalysisLayer.SELINUX,
                         kind = DependencyKind.SELINUX_RULE,
                         status = MatchStatus.EXTERNAL_REF,
-                        risk = RiskLevel.MEDIUM,
+                        risk = RiskLevel.LOW,
                         sourcePath = seFileContextsPath,
                         targetPath = "${ctx.dstVendor}/etc/selinux/vendor_file_contexts",
                         magiskRelativePath = "sepolicy.rule",
@@ -900,8 +1134,47 @@ class VendorCrossAnalyzer(
         )
     }
 
+    private fun deduplicateDependencies(items: Collection<DependencyItem>): List<DependencyItem> {
+        val byKey = LinkedHashMap<String, DependencyItem>()
+        for (item in items) {
+            val dedupeKey = if (item.magiskRelativePath.isNotBlank() &&
+                item.kind != DependencyKind.SYSTEM_PROP &&
+                item.kind != DependencyKind.SELINUX_RULE &&
+                item.kind != DependencyKind.APK_EMBEDDED_LIB
+            ) {
+                "path:${item.magiskRelativePath.trimStart('/').lowercase(Locale.ROOT)}"
+            } else {
+                "id:${item.id}"
+            }
+            val existing = byKey[dedupeKey]
+            if (existing == null) {
+                byKey[dedupeKey] = item
+            } else {
+                val mergedRequiredBy = (existing.requiredBy + item.requiredBy).distinct()
+                val preferred = if (existing.sourceSha256.isEmpty() && item.sourceSha256.isNotEmpty()) item else existing
+                byKey[dedupeKey] = preferred.copy(
+                    requiredBy = mergedRequiredBy,
+                    targetSize = maxOf(existing.targetSize, item.targetSize),
+                    sourceSize = maxOf(existing.sourceSize, item.sourceSize),
+                    included = existing.included || item.included
+                )
+            }
+        }
+        return byKey.values.toList()
+    }
+
     private fun buildSummaryResult(ctx: ScanContext): FullAnalysisResult {
-        val allDeps = ctx.deps.values.sortedWith(
+        val deduped = deduplicateDependencies(ctx.deps.values)
+        val filteredHalNames = ctx.srcHalNames.filter { PortingDecisionEngine.isCameraRelevantHal(it) }
+        val eval = PortingDecisionEngine.evaluate(
+            platformComparison = ctx.platformComparison,
+            apkSummaries = ctx.apkSummaries,
+            rawDeps = deduped,
+            extraWarnings = ctx.warnings,
+            filteredNoiseCountInitial = ctx.filteredNoiseCount
+        )
+
+        val allDeps = eval.items.sortedWith(
             compareBy<DependencyItem> { it.status.priority }.thenBy { it.name.lowercase(Locale.ROOT) }
         )
         val missing = allDeps.count { it.status == MatchStatus.MISSING }
@@ -909,36 +1182,20 @@ class VendorCrossAnalyzer(
         val critical = allDeps.count { it.status == MatchStatus.CRITICAL_CONFLICT }
         val match = allDeps.count { it.status == MatchStatus.MATCH }
 
-        if (allDeps.any { it.kind == DependencyKind.PRIVAPP_PERMISSION && it.status == MatchStatus.MISSING }) {
-            ctx.warnings.add("Des fichiers privapp-permissions sont manquants sur la cible : vérifiez leur inclusion pour éviter un bootloop.")
-        }
-        if (critical > 0) {
-            ctx.warnings.add("$critical élément(s) critique(s) sont introuvables dans la ROM source et sur la cible.")
-        }
-        val vendorMismatches = allDeps.count {
-            it.layer == AnalysisLayer.ELF_LIB && it.status == MatchStatus.MISMATCH && it.sourcePath.startsWith(ctx.srcVendor)
-        }
-        if (vendorMismatches > 0) {
-            ctx.warnings.add("$vendorMismatches bibliothèque(s) vendor divergent de votre /vendor actuel : elles sont exclues par défaut pour éviter un crash.")
-        }
-
-        val rawScore = 100 - (critical * 14) - (vendorMismatches * 2) - (if (missing > 25) 15 else missing / 2)
-        val readinessScore = rawScore.coerceIn(10, 100)
-
         val replacePaths = ctx.config.targetApks.filter { it.enabled }.mapNotNull { apk ->
             val p = toTargetSystemPath(apk.path, ctx.srcSys, ctx.dstSys)
             if (p.contains("/priv-app/") || p.contains("/app/")) p.substringBeforeLast('/') else null
         }.distinct()
 
         val genSysProp = PolicyAndScriptGenerator.generateSystemProp(allDeps)
-        val genSepolicy = PolicyAndScriptGenerator.generateSepolicyRules(allDeps, ctx.srcHalNames)
+        val genSepolicy = PolicyAndScriptGenerator.generateSepolicyRules(allDeps, filteredHalNames)
         val genCustomize = PolicyAndScriptGenerator.generateCustomizeSh(ctx.config.moduleName, replacePaths, allDeps)
 
         onProgress(ScanProgress(false, "Analyse terminée", "", 1f, allDeps.size))
         onLog(
             LogLevel.OK,
             "DONE",
-            "Analyse terminée : ${allDeps.size} éléments ($missing manquants, $mismatch divergents, $critical critiques, score $readinessScore%)"
+            "Analyse terminée : ${allDeps.size} éléments utiles (${eval.filteredNoiseCount} bruit/faux positifs filtrés, verdict: ${eval.verdict.name}, score ${eval.readinessScore}%)"
         )
 
         val featureDiagnostics = DeviceFeatureParser.buildFeatureDiagnostics(allDeps, ctx.deviceFeatureFlags)
@@ -947,14 +1204,14 @@ class VendorCrossAnalyzer(
             summary = AnalysisSummary(
                 projectName = ctx.config.name,
                 timestamp = System.currentTimeMillis(),
-                readinessScore = readinessScore,
+                readinessScore = eval.readinessScore,
                 totalCount = allDeps.size,
                 missingCount = missing,
                 mismatchCount = mismatch,
                 criticalCount = critical,
                 matchCount = match,
-                apkSummaries = ctx.apkSummaries,
-                warnings = ctx.warnings,
+                apkSummaries = eval.apkSummaries,
+                warnings = eval.warnings,
                 featureDiagnostics = featureDiagnostics,
                 platformComparison = ctx.platformComparison,
                 deviceFeatureFlags = ctx.deviceFeatureFlags.distinct(),
@@ -962,7 +1219,13 @@ class VendorCrossAnalyzer(
                 generatedSystemProp = genSysProp,
                 generatedSepolicyRule = genSepolicy,
                 generatedCustomizeSh = genCustomize,
-                generatedReplacePaths = replacePaths
+                generatedReplacePaths = replacePaths,
+                bootloopVerdict = eval.verdict,
+                bootloopReasons = eval.verdictReasons,
+                decisionActions = eval.decisionActions,
+                detectedSoc = eval.detectedSoc.label,
+                detectedOem = eval.detectedOem.label,
+                filteredOutNoiseCount = eval.filteredNoiseCount
             ),
             dependencies = allDeps
         )

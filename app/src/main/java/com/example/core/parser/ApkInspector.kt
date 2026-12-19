@@ -65,6 +65,13 @@ object ApkInspector {
                     name.endsWith(".dex") -> {
                         scanStreamForHints(zis, dexLibHints, halHints, propHints, configPaths, featureHints, maxScanBytes = 32 * 1024 * 1024)
                     }
+                    name.startsWith("assets/device_features/") && name.endsWith(".xml") -> {
+                        val xmlText = readLimited(zis, 512 * 1024).toString(Charsets.UTF_8)
+                        DeviceFeatureParser.parseCameraFlags(xmlText).forEach { flag ->
+                            featureHints.add("${flag.name}=${flag.value}")
+                        }
+                        extractFromChunk(xmlText, dexLibHints, halHints, propHints, configPaths, featureHints)
+                    }
                     (name.startsWith("assets/") || name.startsWith("res/raw/")) &&
                         isScannableTextAsset(name) -> {
                         scanStreamForHints(zis, dexLibHints, halHints, propHints, configPaths, featureHints, maxScanBytes = 4 * 1024 * 1024)
@@ -77,12 +84,39 @@ object ApkInspector {
         return ApkInspectionResult(
             manifest = manifest,
             embeddedLibs = embeddedLibs.toList(),
-            dexLibHints = dexLibHints.take(MAX_LIBS).toList(),
+            dexLibHints = dexLibHints.filter { isPlausibleNativeLibName(it) }.take(MAX_LIBS).toList(),
             halHints = halHints.take(MAX_HALS).toList(),
             propHints = propHints.take(MAX_PROPS).toList(),
             configPathHints = configPaths.take(MAX_CONFIGS).toList(),
             featureHints = featureHints.take(MAX_FEATURES).toList()
         )
+    }
+
+    /**
+     * Valide qu'une chaîne issue du DEX ressemble réellement à un nom de bibliothèque native `.so`
+     * et rejette les faux positifs (ex: `libdualcamera.png.so`, `libsupernight.mode.so`, `*_ratio.so`).
+     */
+    fun isPlausibleNativeLibName(rawName: String): Boolean {
+        val name = rawName.substringAfterLast('/').trim()
+        val lower = name.lowercase()
+        if (!lower.startsWith("lib") || !lower.endsWith(".so")) return false
+        if (name.length < 7 || name.length > 96) return false
+        if (lower.contains("..")) return false
+        val rejectedFragments = listOf(
+            ".png.", ".jpg.", ".jpeg.", ".webp.", ".xml.", ".json.", ".txt.", ".ttf.",
+            ".mode.", ".enabled.", ".checker.", ".raw.", ".config.", ".state.",
+            "_ratio.so", "padding_x", "padding_y", "size_ratio", "availablelimit",
+            "streamconfigurations", "watermark_padding", "watermark_size", "watermark_type"
+        )
+        if (rejectedFragments.any { lower.contains(it) }) return false
+        val stem = lower.removeSuffix(".so")
+        if (stem.contains('.')) {
+            // Seuls les noms de type libcom.xiaomi.camera.*.so ou libvendor.*.so ou versions (libfoo.1.2.so) sont crédibles
+            val looksValidDotted = stem.startsWith("libcom.") || stem.startsWith("libvendor.") ||
+                stem.startsWith("libandroid.") || Regex(".*\\.\\d+").matches(stem)
+            if (!looksValidDotted) return false
+        }
+        return true
     }
 
     /**
@@ -98,7 +132,7 @@ object ApkInspector {
         return ApkInspectionResult(
             manifest = ParsedManifest(),
             embeddedLibs = emptyList(),
-            dexLibHints = libs.toList(),
+            dexLibHints = libs.filter { isPlausibleNativeLibName(it) }.toList(),
             halHints = hals.toList(),
             propHints = props.toList(),
             configPathHints = configs.toList(),
@@ -170,23 +204,29 @@ object ApkInspector {
         features: MutableSet<String>
     ) {
         if (libs.size < MAX_LIBS) {
-            SO_REGEX.findAll(chunk).forEach { libs.add(it.groupValues[1]) }
+            SO_REGEX.findAll(chunk).forEach { m ->
+                val candidate = m.groupValues[1]
+                if (isPlausibleNativeLibName(candidate)) libs.add(candidate)
+            }
             LOAD_LIB_REGEX.findAll(chunk).forEach { m ->
                 val shortName = m.groupValues[1]
                 val dlName = m.groupValues[2]
                 if (shortName.isNotBlank()) {
                     val normalized = if (shortName.startsWith("lib")) shortName else "lib$shortName"
-                    libs.add(if (normalized.endsWith(".so")) normalized else "$normalized.so")
+                    val finalName = if (normalized.endsWith(".so")) normalized else "$normalized.so"
+                    if (isPlausibleNativeLibName(finalName)) libs.add(finalName)
                 }
                 if (dlName.isNotBlank()) {
-                    libs.add(dlName.substringAfterLast('/'))
+                    val finalName = dlName.substringAfterLast('/')
+                    if (isPlausibleNativeLibName(finalName)) libs.add(finalName)
                 }
             }
             RAW_CAM_LIB_REGEX.findAll(chunk).forEach { m ->
                 val token = m.groupValues[1]
                 if (token.length >= 6 && !token.contains("..")) {
                     val normalized = if (token.startsWith("lib")) token else "lib$token"
-                    libs.add(if (normalized.endsWith(".so")) normalized else "$normalized.so")
+                    val finalName = if (normalized.endsWith(".so")) normalized else "$normalized.so"
+                    if (isPlausibleNativeLibName(finalName)) libs.add(finalName)
                 }
             }
         }

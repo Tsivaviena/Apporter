@@ -90,8 +90,8 @@ object PolicyAndScriptGenerator {
 
     fun generateSystemProp(propItems: List<DependencyItem>): String {
         val sb = StringBuilder()
-        sb.appendLine("# Propriétés extraites de la ROM source (éditable avant génération ZIP)")
-        val lines = propItems
+        sb.appendLine("# Propriétés extraites / vérifiées pour le portage (100% hors-ligne)")
+        val activeLines = propItems
             .filter { it.kind == DependencyKind.SYSTEM_PROP && it.included }
             .mapNotNull { item ->
                 val raw = item.virtualContent?.trim()
@@ -100,13 +100,69 @@ object PolicyAndScriptGenerator {
             .distinct()
             .sorted()
 
-        if (lines.isEmpty()) {
-            sb.appendLine("# Aucune propriété divergente détectée automatiquement.")
-            sb.appendLine("# Exemple : persist.vendor.camera.privapp.list=com.android.camera")
+        val alreadyOkLines = propItems
+            .filter { it.kind == DependencyKind.SYSTEM_PROP && !it.included && it.status == MatchStatus.MATCH }
+            .mapNotNull { item ->
+                val raw = item.virtualContent?.trim()
+                if (!raw.isNullOrEmpty() && raw.contains('=')) "# (Déjà actif sur la cible) $raw" else null
+            }
+            .distinct()
+            .sorted()
+
+        if (activeLines.isEmpty()) {
+            sb.appendLine("# Aucune modification destructive requise : les propriétés caméra essentielles sont déjà présentes ou gérées.")
         } else {
-            lines.forEach { sb.appendLine(it) }
+            activeLines.forEach { sb.appendLine(it) }
+        }
+        if (alreadyOkLines.isNotEmpty()) {
+            sb.appendLine()
+            alreadyOkLines.forEach { sb.appendLine(it) }
         }
         return sb.toString()
+    }
+
+    /**
+     * Synthétise une whitelist privapp-permissions propre pour éviter tout bootloop
+     * PrivilegedPermissionException lorsque la ROM source ne fournit pas de XML dédié.
+     */
+    fun generatePrivappPermissionsXml(packageName: String, declaredPermissions: List<String>): String {
+        val privilegedAllowlist = setOf(
+            "android.permission.INTERACT_ACROSS_USERS",
+            "android.permission.INTERACT_ACROSS_USERS_FULL",
+            "android.permission.WRITE_MEDIA_STORAGE",
+            "android.permission.WRITE_SECURE_SETTINGS",
+            "android.permission.PACKAGE_USAGE_STATS",
+            "android.permission.DEVICE_POWER",
+            "android.permission.CONTROL_DISPLAY_BRIGHTNESS",
+            "android.permission.LOG_COMPAT_CHANGE",
+            "android.permission.READ_COMPAT_CHANGE_CONFIG",
+            "android.permission.START_ACTIVITIES_FROM_BACKGROUND",
+            "android.permission.SYSTEM_CAMERA",
+            "android.permission.MOUNT_UNMOUNT_FILESYSTEMS",
+            "android.permission.READ_PRIVILEGED_PHONE_STATE",
+            "android.permission.STOP_APP_SWITCHES",
+            "android.permission.REAL_GET_TASKS",
+            "android.permission.INJECT_EVENTS",
+            "android.permission.MODIFY_AUDIO_ROUTING",
+            "android.permission.MANAGE_USERS"
+        )
+        val matched = declaredPermissions
+            .map { it.trim() }
+            .filter { it in privilegedAllowlist }
+            .distinct()
+            .sorted()
+
+        return buildString {
+            appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+            appendLine("<!-- Généré automatiquement hors-ligne par MagiskPort -->")
+            appendLine("<permissions>")
+            appendLine("    <privapp-permissions package=\"$packageName\">")
+            matched.forEach { perm ->
+                appendLine("        <permission name=\"$perm\" />")
+            }
+            appendLine("    </privapp-permissions>")
+            appendLine("</permissions>")
+        }
     }
 
     fun generateModuleProp(
@@ -171,24 +227,42 @@ object PolicyAndScriptGenerator {
         sb.appendLine("  set_perm_recursive \$MODPATH/system/vendor/etc 0 0 0755 0644 u:object_r:vendor_configs_file:s0")
         sb.appendLine("fi")
 
-        val execItems = items.filter { it.included && it.fileMode == "0755" && it.magiskRelativePath.isNotBlank() }
+        val seenPermPaths = linkedSetOf<String>()
+
+        val execItems = items
+            .filter { it.included && it.fileMode == "0755" && it.magiskRelativePath.isNotBlank() }
+            .distinctBy { it.magiskRelativePath.trimStart('/') }
         if (execItems.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("# Exécutables et scripts HAL détectés")
             execItems.take(40).forEach { item ->
-                val ctx = item.seContext.ifBlank { "u:object_r:vendor_file:s0" }
-                sb.appendLine("set_perm \$MODPATH/${item.magiskRelativePath.trimStart('/')} 0 2000 0755 $ctx")
+                val rel = item.magiskRelativePath.trimStart('/')
+                if (seenPermPaths.add(rel)) {
+                    val ctx = PortingDecisionEngine.resolveCanonicalSeContext(rel, item.seContext, "0755")
+                    sb.appendLine("set_perm \$MODPATH/$rel 0 2000 0755 $ctx")
+                }
             }
         }
 
         val customContexts = items
-            .filter { it.included && it.seContext.isNotBlank() && it.kind != DependencyKind.SELINUX_RULE && it.magiskRelativePath.isNotBlank() && it.fileMode != "0755" }
-            .take(60)
+            .filter {
+                it.included &&
+                    it.kind != DependencyKind.SELINUX_RULE &&
+                    it.kind != DependencyKind.SYSTEM_PROP &&
+                    it.magiskRelativePath.isNotBlank() &&
+                    it.fileMode != "0755"
+            }
+            .distinctBy { it.magiskRelativePath.trimStart('/') }
+            .take(80)
         if (customContexts.isNotEmpty()) {
             sb.appendLine()
-            sb.appendLine("# Contextes SELinux explicites hérités de la ROM source")
+            sb.appendLine("# Contextes SELinux canoniques Android (anti-bootloop : aucun label /data)")
             customContexts.forEach { item ->
-                sb.appendLine("set_perm \$MODPATH/${item.magiskRelativePath.trimStart('/')} 0 0 0644 ${item.seContext}")
+                val rel = item.magiskRelativePath.trimStart('/')
+                if (seenPermPaths.add(rel)) {
+                    val ctx = PortingDecisionEngine.resolveCanonicalSeContext(rel, item.seContext, "0644")
+                    sb.appendLine("set_perm \$MODPATH/$rel 0 0 0644 $ctx")
+                }
             }
         }
 
@@ -320,7 +394,13 @@ object PolicyAndScriptGenerator {
         sb.appendLine("SYNTHÈSE GLOBALE")
         sb.appendLine(subSep)
         if (summary != null) {
+            sb.appendLine("Verdict sécurité    : ${summary.bootloopVerdict.label}")
             sb.appendLine("Score compatibilité : ${summary.readinessScore}%")
+            sb.appendLine("SoC détecté         : ${summary.detectedSoc}")
+            sb.appendLine("Écosystème cible    : ${summary.detectedOem}")
+            if (summary.filteredOutNoiseCount > 0) {
+                sb.appendLine("Bruit filtré (auto) : ${summary.filteredOutNoiseCount} faux positifs / OEM étrangers / doublons écartés")
+            }
         }
         sb.appendLine("Total éléments      : ${items.size}")
         sb.appendLine("Inclus dans module  : $includedCount")
@@ -329,6 +409,21 @@ object PolicyAndScriptGenerator {
         sb.appendLine("Divergents          : $mismatchCount")
         sb.appendLine("Identiques          : $matchCount")
         sb.appendLine()
+
+        if (summary != null && (summary.bootloopReasons.isNotEmpty() || summary.decisionActions.isNotEmpty())) {
+            sb.appendLine("VERDICT ANTI-BOOTLOOP & DÉCISIONS AUTOMATIQUES (100% HORS-LIGNE)")
+            sb.appendLine(subSep)
+            summary.bootloopReasons.forEach { reason ->
+                sb.appendLine("  • $reason")
+            }
+            if (summary.decisionActions.isNotEmpty()) {
+                sb.appendLine("  Actions automatiques appliquées :")
+                summary.decisionActions.forEach { act ->
+                    sb.appendLine("    - $act")
+                }
+            }
+            sb.appendLine()
+        }
 
         val diagnostics = summary?.featureDiagnostics.orEmpty()
         if (diagnostics.isNotEmpty()) {
@@ -371,6 +466,13 @@ object PolicyAndScriptGenerator {
             sb.appendLine(subSep)
             apkSummaries.forEach { apk ->
                 sb.appendLine("• APK : ${apk.path}")
+                if (apk.roleLabel.isNotBlank()) {
+                    sb.appendLine("  Rôle fonctionnel  : ${apk.roleLabel} [${apk.roleCriticality.ifBlank { "REQUIS" }}]")
+                    sb.appendLine("  Description       : ${apk.roleDescription}")
+                }
+                if (apk.collisionWarning.isNotBlank()) {
+                    sb.appendLine("  ALERTE COLLISION  : ${apk.collisionWarning}")
+                }
                 sb.appendLine("  Existe            : ${if (apk.exists) "OUI" else "NON"}")
                 if (apk.error != null) {
                     sb.appendLine("  Erreur            : ${apk.error}")
@@ -434,6 +536,12 @@ object PolicyAndScriptGenerator {
                         MatchStatus.MATCH -> "IDENTIQUE"
                     }
                     sb.appendLine("[$incTag] [$stTag] [${item.risk.label.uppercase(Locale.ROOT)}] ${item.name} (${item.kind.label})")
+                    if (item.decisionLabel.isNotBlank()) {
+                        sb.appendLine("    Décision    : ${item.decisionLabel}${if (item.decisionReason.isNotBlank()) " — ${item.decisionReason}" else ""}")
+                    }
+                    if (item.isSymlink) {
+                        sb.appendLine("    Symlink     : -> ${item.symlinkTarget.ifBlank { "(cible non résolue)" }}")
+                    }
                     if (item.sourcePath.isNotBlank()) sb.appendLine("    Source      : ${item.sourcePath} (${item.sourceSize} o)")
                     if (item.targetPath.isNotBlank()) sb.appendLine("    Cible       : ${item.targetPath} (${item.targetSize} o)")
                     if (item.magiskRelativePath.isNotBlank()) sb.appendLine("    Dest Magisk : ${item.magiskRelativePath}")

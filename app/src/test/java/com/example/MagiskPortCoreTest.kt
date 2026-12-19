@@ -1,6 +1,9 @@
 package com.example
 
 import com.example.core.analyzer.PolicyAndScriptGenerator
+import com.example.core.analyzer.PortingDecisionEngine
+import com.example.core.analyzer.SocFamily
+import com.example.core.analyzer.TargetOem
 import com.example.core.builder.MagiskModuleZipBuilder
 import com.example.core.parser.ApkInspector
 import com.example.core.parser.AxmlManifestParser
@@ -9,6 +12,8 @@ import com.example.core.parser.ElfParser
 import com.example.core.parser.VintfParser
 import com.example.domain.model.AnalysisLayer
 import com.example.domain.model.AnalysisSummary
+import com.example.domain.model.ApkSummary
+import com.example.domain.model.BootloopVerdict
 import com.example.domain.model.CameraFeatureDiagnostic
 import com.example.domain.model.DependencyItem
 import com.example.domain.model.DependencyKind
@@ -347,5 +352,277 @@ class MagiskPortCoreTest {
         assertTrue(report.contains("Ultra grand-angle (UW)"))
         assertTrue(report.contains("DRAPEAUX DEVICE_FEATURES"))
         assertTrue(report.contains("support_leica_watermark=true"))
+    }
+
+    @Test
+    fun apkInspector_filtersBogusDexLibraryNames() {
+        assertFalse(ApkInspector.isPlausibleNativeLibName("libdualcamera.png.so"))
+        assertFalse(ApkInspector.isPlausibleNativeLibName("libsupernight.mode.so"))
+        assertFalse(ApkInspector.isPlausibleNativeLibName("libsupernight.availableLimitStreamConfigurations.so"))
+        assertFalse(ApkInspector.isPlausibleNativeLibName("libdualcamera_watermark_padding_x_ratio.so"))
+        assertTrue(ApkInspector.isPlausibleNativeLibName("libmialgo_ambt.so"))
+        assertTrue(ApkInspector.isPlausibleNativeLibName("libarcsoft_hdr.so"))
+        assertTrue(ApkInspector.isPlausibleNativeLibName("libcom.xiaomi.camera.requestutil.so"))
+    }
+
+    @Test
+    fun decisionEngine_canonicalizesSelinuxAndFiltersOemAndSocNoise() {
+        assertEquals(
+            "u:object_r:system_file:s0",
+            PortingDecisionEngine.resolveCanonicalSeContext(
+                "system/priv-app/MiuiCamera/MiuiCamera.apk",
+                "u:object_r:system_data_file:s0"
+            )
+        )
+        assertEquals(
+            "u:object_r:same_process_hal_file:s0",
+            PortingDecisionEngine.resolveCanonicalSeContext(
+                "system/vendor/lib64/camera/com.qti.sensor.so",
+                "u:object_r:system_data_file:s0"
+            )
+        )
+        assertEquals(
+            "u:object_r:hal_camera_default_exec:s0",
+            PortingDecisionEngine.resolveCanonicalSeContext(
+                "system/vendor/bin/hw/android.hardware.camera.provider@2.4-service_64",
+                "u:object_r:system_data_file:s0",
+                "0755"
+            )
+        )
+        assertEquals(
+            "u:object_r:vendor_configs_file:s0",
+            PortingDecisionEngine.resolveCanonicalSeContext(
+                "system/vendor/etc/camera/model.dat",
+                "u:object_r:unlabeled:s0"
+            )
+        )
+
+        assertTrue(
+            PortingDecisionEngine.isUnrelatedOemConfig(
+                "privapp-permissions-com.samsung.android.knox.containercore.xml",
+                TargetOem.XIAOMI
+            )
+        )
+        assertTrue(
+            PortingDecisionEngine.isUnrelatedOemConfig(
+                "public.libraries-knox.samsung.txt",
+                TargetOem.XIAOMI
+            )
+        )
+        assertFalse(
+            PortingDecisionEngine.isUnrelatedOemConfig(
+                "miuicamera-cloud-common.xml",
+                TargetOem.XIAOMI
+            )
+        )
+        assertFalse(
+            PortingDecisionEngine.isUnrelatedOemConfig(
+                "public.libraries-arcsoft.txt",
+                TargetOem.XIAOMI
+            )
+        )
+
+        val soc = PortingDecisionEngine.detectSocFamily("Source: tucana (sm6150) ↔ Cible: tucana (sm6150)")
+        assertEquals(SocFamily.QUALCOMM, soc)
+        assertTrue(PortingDecisionEngine.isOppositeSoc("libarcsoft_sn_mtk_apu.so", soc))
+        assertTrue(PortingDecisionEngine.isOppositeSoc("libcamera_ambilight_ambt_mtk.so", soc))
+        assertFalse(PortingDecisionEngine.isOppositeSoc("libcamera_ambilight_ambt_qcom.so", soc))
+        assertEquals(
+            "camera",
+            PortingDecisionEngine.cleanSelinuxDisplayName("/vendor/etc/camera(/.*)?")
+        )
+    }
+
+    @Test
+    fun decisionEngine_classifiesApkRolesDetectsCollisionAndProtectsTargetCoreLibs() {
+        val apks = listOf(
+            ApkSummary(
+                path = "/src/system/priv-app/MiuiCamera/MiuiCamera.apk",
+                packageName = "com.android.camera",
+                versionName = "4.3",
+                versionCode = 6,
+                sharedUserId = "",
+                sizeBytes = 1000L,
+                usesLibraries = emptyList(),
+                usesNativeLibraries = emptyList(),
+                permissions = listOf("android.permission.CAMERA", "android.permission.SYSTEM_CAMERA"),
+                embeddedLibs = emptyList(),
+                siblingLibs = listOf("/src/system/priv-app/MiuiCamera/lib/arm64/libDollyZoom.so"),
+                oatArtifacts = emptyList(),
+                dexLibHints = emptyList(),
+                halHints = emptyList(),
+                propHints = emptyList(),
+                isPrivileged = true,
+                exists = true
+            ),
+            ApkSummary(
+                path = "/src/system/app/miui/miui.apk",
+                packageName = "com.miui.core",
+                versionName = "1.20",
+                versionCode = 120,
+                sharedUserId = "",
+                sizeBytes = 1000L,
+                usesLibraries = emptyList(),
+                usesNativeLibraries = emptyList(),
+                permissions = emptyList(),
+                embeddedLibs = emptyList(),
+                siblingLibs = listOf("/src/system/app/miui/lib/arm64/libmiuicore.so"),
+                oatArtifacts = emptyList(),
+                dexLibHints = emptyList(),
+                halHints = emptyList(),
+                propHints = emptyList(),
+                isPrivileged = false,
+                exists = true
+            ),
+            ApkSummary(
+                path = "/src/system/framework/miuicamera-res.apk",
+                packageName = "com.miui.core",
+                versionName = "1.20",
+                versionCode = 120,
+                sharedUserId = "",
+                sizeBytes = 900L,
+                usesLibraries = emptyList(),
+                usesNativeLibraries = emptyList(),
+                permissions = emptyList(),
+                embeddedLibs = emptyList(),
+                siblingLibs = emptyList(),
+                oatArtifacts = emptyList(),
+                dexLibHints = emptyList(),
+                halHints = emptyList(),
+                propHints = emptyList(),
+                isPrivileged = false,
+                exists = true
+            )
+        )
+        val deps = listOf(
+            DependencyItem(
+                id = "elf:libdollyzoom.so",
+                name = "libDollyZoom.so",
+                layer = AnalysisLayer.ELF_LIB,
+                kind = DependencyKind.ELF_LIBRARY,
+                status = MatchStatus.CRITICAL_CONFLICT,
+                risk = RiskLevel.CRITICAL,
+                sourcePath = "",
+                targetPath = "",
+                magiskRelativePath = "",
+                requiredBy = listOf("MiuiCamera.apk"),
+                included = false
+            ),
+            DependencyItem(
+                id = "elf:libarcsoft_sn_mtk_apu.so",
+                name = "libarcsoft_sn_mtk_apu.so",
+                layer = AnalysisLayer.ELF_LIB,
+                kind = DependencyKind.ELF_LIBRARY,
+                status = MatchStatus.CRITICAL_CONFLICT,
+                risk = RiskLevel.CRITICAL,
+                sourcePath = "",
+                targetPath = "",
+                magiskRelativePath = "",
+                requiredBy = listOf("MiuiCamera.apk"),
+                included = false
+            ),
+            DependencyItem(
+                id = "elf:vendor.display.config@1.0.so",
+                name = "vendor.display.config@1.0.so",
+                layer = AnalysisLayer.ELF_LIB,
+                kind = DependencyKind.ELF_LIBRARY,
+                status = MatchStatus.MISMATCH,
+                risk = RiskLevel.HIGH,
+                sourcePath = "/src/vendor/lib64/vendor.display.config@1.0.so",
+                targetPath = "/vendor/lib64/vendor.display.config@1.0.so",
+                magiskRelativePath = "system/vendor/lib64/vendor.display.config@1.0.so",
+                included = true
+            ),
+            DependencyItem(
+                id = "perm:samsung",
+                name = "privapp-permissions-com.samsung.android.knox.containercore.xml",
+                layer = AnalysisLayer.CONFIG_XML,
+                kind = DependencyKind.PRIVAPP_PERMISSION,
+                status = MatchStatus.MISSING,
+                risk = RiskLevel.CRITICAL,
+                sourcePath = "/src/system/etc/permissions/privapp-permissions-com.samsung.android.knox.containercore.xml",
+                targetPath = "/system/etc/permissions/privapp-permissions-com.samsung.android.knox.containercore.xml",
+                magiskRelativePath = "system/etc/permissions/privapp-permissions-com.samsung.android.knox.containercore.xml",
+                included = true
+            ),
+            DependencyItem(
+                id = "virt:privapp_camera",
+                name = "privapp-permissions-com.android.camera.xml",
+                layer = AnalysisLayer.CONFIG_XML,
+                kind = DependencyKind.PRIVAPP_PERMISSION,
+                status = MatchStatus.MISSING,
+                risk = RiskLevel.CRITICAL,
+                sourcePath = "Synthesized",
+                targetPath = "/system/etc/permissions/privapp-permissions-com.android.camera.xml",
+                magiskRelativePath = "system/etc/permissions/privapp-permissions-com.android.camera.xml",
+                included = true,
+                virtualContent = PolicyAndScriptGenerator.generatePrivappPermissionsXml(
+                    "com.android.camera",
+                    listOf("android.permission.CAMERA", "android.permission.SYSTEM_CAMERA")
+                )
+            )
+        )
+
+        val eval = PortingDecisionEngine.evaluate(
+            platformComparison = "Source: tucana (sm6150) ↔ Cible: tucana (sm6150)",
+            apkSummaries = apks,
+            rawDeps = deps
+        )
+
+        assertEquals(3, eval.apkSummaries.size)
+        assertTrue(eval.apkSummaries[0].roleLabel.contains("principale", ignoreCase = true))
+        assertTrue(eval.apkSummaries[1].roleLabel.contains("com.miui.core", ignoreCase = true))
+        assertTrue(eval.apkSummaries[2].collisionWarning.isNotBlank())
+        assertEquals(BootloopVerdict.CAUTION, eval.verdict)
+        assertFalse(eval.items.any { it.name == "libDollyZoom.so" })
+        assertFalse(eval.items.any { it.name == "libarcsoft_sn_mtk_apu.so" })
+        assertFalse(eval.items.any { it.name.contains("samsung", ignoreCase = true) })
+        val displayLib = eval.items.first { it.name == "vendor.display.config@1.0.so" }
+        assertFalse(displayLib.included)
+        assertEquals("CONSERVER CIBLE", displayLib.decisionLabel)
+        assertTrue(eval.readinessScore >= 70)
+    }
+
+    @Test
+    fun policyGenerator_customizeShDeduplicatesAndNeverEmitsSystemDataFile() {
+        val dupItems = listOf(
+            DependencyItem(
+                id = "1",
+                name = "eyelineblush.cng",
+                layer = AnalysisLayer.CONFIG_XML,
+                kind = DependencyKind.TUNING_DATA,
+                status = MatchStatus.MISSING,
+                risk = RiskLevel.HIGH,
+                sourcePath = "/src/vendor/etc/camera/eyelineblush.cng",
+                targetPath = "/vendor/etc/camera/eyelineblush.cng",
+                magiskRelativePath = "system/vendor/etc/camera/eyelineblush.cng",
+                seContext = "u:object_r:system_data_file:s0",
+                included = true
+            ),
+            DependencyItem(
+                id = "2",
+                name = "eyelineblush.cng",
+                layer = AnalysisLayer.CONFIG_XML,
+                kind = DependencyKind.CAMERA_CONFIG,
+                status = MatchStatus.MISSING,
+                risk = RiskLevel.MEDIUM,
+                sourcePath = "/src/vendor/etc/camera/eyelineblush.cng",
+                targetPath = "/vendor/etc/camera/eyelineblush.cng",
+                magiskRelativePath = "system/vendor/etc/camera/eyelineblush.cng",
+                seContext = "u:object_r:vendor_configs_file:s0",
+                included = true
+            )
+        )
+        val script = PolicyAndScriptGenerator.generateCustomizeSh("MiuiCamera Port", listOf("/system/priv-app/MiuiCamera"), dupItems)
+        assertFalse(script.contains("system_data_file"))
+        assertEquals(1, Regex("eyelineblush\\.cng").findAll(script).count())
+
+        val privXml = PolicyAndScriptGenerator.generatePrivappPermissionsXml(
+            "com.android.camera",
+            listOf("android.permission.CAMERA", "android.permission.SYSTEM_CAMERA", "android.permission.WRITE_SECURE_SETTINGS")
+        )
+        assertTrue(privXml.contains("android.permission.SYSTEM_CAMERA"))
+        assertTrue(privXml.contains("android.permission.WRITE_SECURE_SETTINGS"))
+        assertFalse(privXml.contains("android.permission.CAMERA\""))
     }
 }

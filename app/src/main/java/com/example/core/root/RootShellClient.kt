@@ -258,11 +258,50 @@ class RootShellClient(
     }
 
     /**
+     * Liste récursivement les fichiers réguliers ET les liens symboliques (`-type f -o -type l`).
+     * Indispensable pour `/system/app/miui/lib/arm64/` et `/system/priv-app/<App>/lib/arm64/`
+     * où MIUI stocke souvent des symlinks vers `/system/lib64/` ou `/vendor/lib64/`.
+     */
+    suspend fun findFilesAndSymlinks(rootDir: String, maxDepth: Int = 5, namePattern: String? = null): List<String> {
+        if (rootDir.isBlank()) return emptyList()
+        val escRoot = escapeShellArg(rootDir.trimEnd('/'))
+        val nameClause = if (!namePattern.isNullOrBlank()) {
+            "-name ${escapeShellArg(namePattern)}"
+        } else {
+            ""
+        }
+        val cmd = "find $escRoot -maxdepth $maxDepth \\( -type f -o -type l \\) $nameClause 2>/dev/null"
+        val res = exec(cmd, timeoutSeconds = 30, silent = true)
+        return res.stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+    }
+
+    suspend fun isSymlink(path: String): Boolean {
+        val esc = escapeShellArg(path)
+        return exec("[ -L $esc ] && echo 1 || echo 0", silent = true).stdout.trim() == "1"
+    }
+
+    suspend fun resolveSymlink(path: String): String {
+        val esc = escapeShellArg(path)
+        val out = exec("readlink $esc 2>/dev/null || readlink -f $esc 2>/dev/null", silent = true).stdout.trim()
+        return out.lineSequence().firstOrNull()?.trim().orEmpty()
+    }
+
+    suspend fun fileExistsOrSymlink(path: String): Boolean {
+        val esc = escapeShellArg(path)
+        return exec("[ -e $esc -o -L $esc ] && echo 1 || echo 0", silent = true).stdout.trim() == "1"
+    }
+
+    /**
      * Récupère une carte (chemin relatif -> taille) pour accélérer la comparaison croisée.
+     * Inclut également les liens symboliques `.so` (avec taille 0 ou celle de la cible résolue).
      */
     suspend fun listFilesWithSizes(rootDir: String, maxDepth: Int = 4, namePattern: String = "*.so"): Map<String, Long> {
         val escRoot = escapeShellArg(rootDir.trimEnd('/'))
-        val cmd = "find $escRoot -maxdepth $maxDepth -type f -name ${escapeShellArg(namePattern)} -exec stat -c '%s|%n' {} + 2>/dev/null"
+        val cmd = "find $escRoot -maxdepth $maxDepth \\( -type f -o -type l \\) -name ${escapeShellArg(namePattern)} -exec stat -L -c '%s|%n' {} + 2>/dev/null"
         val res = exec(cmd, timeoutSeconds = 40, silent = true)
         val map = LinkedHashMap<String, Long>()
         val prefix = rootDir.trimEnd('/') + "/"
@@ -273,6 +312,21 @@ class RootShellClient(
                 val path = line.substring(sep + 1).trim()
                 if (path.startsWith(prefix)) {
                     map[path.removePrefix(prefix)] = size
+                }
+            }
+        }
+        if (map.isEmpty()) {
+            // Repli sans -L si toybox stat rejette -L ou si un lien est cassé
+            val fallbackCmd = "find $escRoot -maxdepth $maxDepth \\( -type f -o -type l \\) -name ${escapeShellArg(namePattern)} -exec stat -c '%s|%n' {} + 2>/dev/null"
+            val fbRes = exec(fallbackCmd, timeoutSeconds = 40, silent = true)
+            fbRes.stdout.lineSequence().forEach { line ->
+                val sep = line.indexOf('|')
+                if (sep > 0) {
+                    val size = line.substring(0, sep).trim().toLongOrNull() ?: 0L
+                    val path = line.substring(sep + 1).trim()
+                    if (path.startsWith(prefix)) {
+                        map[path.removePrefix(prefix)] = size
+                    }
                 }
             }
         }

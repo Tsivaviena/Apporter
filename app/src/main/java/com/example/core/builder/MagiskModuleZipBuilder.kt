@@ -72,7 +72,7 @@ class MagiskModuleZipBuilder(
         val fileEntries = dependencies.filter {
             it.included &&
                 it.magiskRelativePath.isNotBlank() &&
-                it.sourcePath.isNotBlank() &&
+                (it.sourcePath.isNotBlank() || !it.virtualContent.isNullOrBlank()) &&
                 it.kind != DependencyKind.SYSTEM_PROP &&
                 it.kind != DependencyKind.SELINUX_RULE &&
                 it.kind != DependencyKind.APK_EMBEDDED_LIB
@@ -139,6 +139,12 @@ class MagiskModuleZipBuilder(
                     if (entryPath in addedPaths) return@forEachIndexed
                     val pct = 0.12f + 0.72f * (idx.toFloat() / fileEntries.size.coerceAtLeast(1))
                     onProgress(BuildProgress(true, "Empaquetage (${idx + 1}/${fileEntries.size})…", item.name, pct))
+
+                    val virtualBody = item.virtualContent
+                    if (!virtualBody.isNullOrBlank() && item.id.startsWith("virt:")) {
+                        addTextEntry(entryPath, virtualBody)
+                        return@forEachIndexed
+                    }
 
                     val tempFile = File(stagingDir, "f_${idx}_${item.name.replace('/', '_')}")
                     val copied = root.copyToLocalFile(item.sourcePath, tempFile)

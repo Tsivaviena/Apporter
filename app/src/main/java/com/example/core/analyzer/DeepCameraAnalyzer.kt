@@ -202,11 +202,15 @@ class DeepCameraAnalyzer(
                 val dstExists = root.fileExists(dstPath)
                 val srcSize = root.fileSize(srcPath)
                 val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+                val srcSha = if (dstExists && srcSize == dstSize && srcSize <= 16L * 1024 * 1024) root.sha256(srcPath) else ""
+                val dstSha = if (dstExists && srcSize == dstSize && srcSize <= 16L * 1024 * 1024) root.sha256(dstPath) else ""
                 val status = when {
                     !dstExists -> MatchStatus.MISSING
-                    srcSize == dstSize -> MatchStatus.MATCH
+                    srcSha.isNotEmpty() && srcSha == dstSha -> MatchStatus.MATCH
+                    srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
                     else -> MatchStatus.MISMATCH
                 }
+                val magiskRel = "$magiskBase/$relSub"
                 deps[key] = DependencyItem(
                     id = key,
                     name = srcPath.substringAfterLast('/'),
@@ -216,10 +220,12 @@ class DeepCameraAnalyzer(
                     risk = if (status == MatchStatus.MISSING) RiskLevel.HIGH else RiskLevel.MEDIUM,
                     sourcePath = srcPath,
                     targetPath = dstPath,
-                    magiskRelativePath = "$magiskBase/$relSub",
+                    magiskRelativePath = magiskRel,
                     sourceSize = srcSize,
                     targetSize = dstSize,
-                    seContext = if (srcDir.contains("/vendor/") || srcDir.contains("/odm/")) "u:object_r:vendor_configs_file:s0" else "u:object_r:system_file:s0",
+                    sourceSha256 = srcSha,
+                    targetSha256 = dstSha,
+                    seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                     fileMode = "0644",
                     note = "Calibration optique, LUT, profil capteur ou modèle IA issu de $srcDir.",
                     included = status == MatchStatus.MISSING
@@ -247,8 +253,9 @@ class DeepCameraAnalyzer(
             extraPartitions.forEach { part ->
                 val pName = part.substringAfterLast('/')
                 add(Triple("$part/etc/device_features", "/$pName/etc/device_features", "system/$pName/etc/device_features"))
+                add(Triple("$part/system/etc/device_features", "/$pName/etc/device_features", "system/$pName/etc/device_features"))
             }
-        }
+        }.distinct()
 
         dirs.forEach { (srcDir, dstDir, magiskBase) ->
             if (!root.dirExists(srcDir)) return@forEach
@@ -257,26 +264,40 @@ class DeepCameraAnalyzer(
                 val name = xmlPath.substringAfterLast('/')
                 val dstPath = "$dstDir/$name"
                 val dstExists = root.fileExists(dstPath)
+                val srcSize = root.fileSize(xmlPath)
+                val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+                val srcSha = if (dstExists) root.sha256(xmlPath) else ""
+                val dstSha = if (dstExists) root.sha256(dstPath) else ""
+                val status = when {
+                    !dstExists -> MatchStatus.MISSING
+                    srcSha.isNotEmpty() && srcSha == dstSha -> MatchStatus.MATCH
+                    srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
+                    else -> MatchStatus.MISMATCH
+                }
                 val xmlText = root.readTextFile(xmlPath, 256 * 1024).orEmpty()
                 val flags = DeviceFeatureParser.parseCameraFlags(xmlText)
                 flags.forEach { f ->
                     featureFlagsOut.add("${f.name}=${f.value}")
                 }
-                deps["devfeat:$magiskBase/$name"] = DependencyItem(
-                    id = "devfeat:$magiskBase/$name",
+                val magiskRel = "$magiskBase/$name"
+                deps["devfeat:$magiskRel"] = DependencyItem(
+                    id = "devfeat:$magiskRel",
                     name = name,
                     layer = AnalysisLayer.CONFIG_XML,
                     kind = DependencyKind.DEVICE_FEATURE_XML,
-                    status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
-                    risk = RiskLevel.CRITICAL,
+                    status = status,
+                    risk = if (status == MatchStatus.MISSING) RiskLevel.HIGH else RiskLevel.MEDIUM,
                     sourcePath = xmlPath,
                     targetPath = dstPath,
-                    magiskRelativePath = "$magiskBase/$name",
-                    sourceSize = root.fileSize(xmlPath),
-                    seContext = "u:object_r:system_file:s0",
+                    magiskRelativePath = magiskRel,
+                    sourceSize = srcSize,
+                    targetSize = dstSize,
+                    sourceSha256 = srcSha,
+                    targetSha256 = dstSha,
+                    seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                     fileMode = "0644",
                     note = "Déclare les objectifs et modes MiuiCamera (${flags.size} drapeaux caméra/lens trouvés).",
-                    included = !dstExists
+                    included = status == MatchStatus.MISSING
                 )
             }
         }
@@ -294,29 +315,47 @@ class DeepCameraAnalyzer(
         val dspDirs = listOf("$srcVendor/lib64/rfsa/adsp" to "lib64/rfsa/adsp", "$srcVendor/lib/rfsa/adsp" to "lib/rfsa/adsp")
         dspDirs.forEach { (srcDir, relBase) ->
             if (!root.dirExists(srcDir)) return@forEach
-            root.findFiles(srcDir, maxDepth = 2).filter { p ->
+            root.findFilesAndSymlinks(srcDir, maxDepth = 2).filter { p ->
                 val l = p.substringAfterLast('/').lowercase(Locale.ROOT)
                 l.contains("camera") || l.contains("mialgo") || l.contains("arcsoft") || l.contains("skel") || l.contains("isp") || l.contains("cvp") || l.contains("snpe")
             }.take(60).forEach { srcPath ->
                 val name = srcPath.substringAfterLast('/')
                 val rel = "$relBase/${srcPath.removePrefix("$srcDir/")}"
                 val dstPath = "$dstVendor/$rel"
-                val dstExists = root.fileExists(dstPath)
+                val dstExists = root.fileExistsOrSymlink(dstPath)
+                val srcSize = root.fileSize(srcPath)
+                val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+                val srcSha = if (dstExists && srcSize > 0 && srcSize == dstSize && srcSize <= 16L * 1024 * 1024) root.sha256(srcPath) else ""
+                val dstSha = if (dstExists && srcSize > 0 && srcSize == dstSize && srcSize <= 16L * 1024 * 1024) root.sha256(dstPath) else ""
+                val status = when {
+                    !dstExists -> MatchStatus.MISSING
+                    srcSha.isNotEmpty() && srcSha == dstSha -> MatchStatus.MATCH
+                    srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
+                    else -> MatchStatus.MISMATCH
+                }
+                val magiskRel = "system/vendor/$rel"
                 deps["dsp:$rel"] = DependencyItem(
                     id = "dsp:$rel",
                     name = name,
                     layer = AnalysisLayer.ELF_LIB,
                     kind = DependencyKind.DSP_FIRMWARE,
-                    status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
-                    risk = RiskLevel.HIGH,
+                    status = status,
+                    risk = if (status == MatchStatus.MISSING) RiskLevel.HIGH else RiskLevel.LOW,
                     sourcePath = srcPath,
                     targetPath = dstPath,
-                    magiskRelativePath = "system/vendor/$rel",
-                    sourceSize = root.fileSize(srcPath),
-                    seContext = "u:object_r:vendor_file:s0",
+                    magiskRelativePath = magiskRel,
+                    sourceSize = srcSize,
+                    targetSize = dstSize,
+                    sourceSha256 = srcSha,
+                    targetSha256 = dstSha,
+                    seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                     fileMode = "0644",
-                    note = "Module Hexagon/DSP utilisé pour l'accélération Nuit, HDR, Portrait et AI.",
-                    included = !dstExists
+                    note = if (status == MatchStatus.MATCH) {
+                        "Module Hexagon/DSP identique déjà présent sur la cible."
+                    } else {
+                        "Module Hexagon/DSP utilisé pour l'accélération Nuit, HDR, Portrait et AI."
+                    },
+                    included = status == MatchStatus.MISSING
                 )
             }
         }
@@ -331,18 +370,32 @@ class DeepCameraAnalyzer(
             val rel = srcPath.removePrefix("$srcVendor/")
             val dstPath = "$dstVendor/$rel"
             val dstExists = root.fileExists(dstPath)
+            val srcSize = root.fileSize(srcPath)
+            val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+            val srcSha = if (dstExists && srcSize == dstSize) root.sha256(srcPath) else ""
+            val dstSha = if (dstExists && srcSize == dstSize) root.sha256(dstPath) else ""
+            val status = when {
+                !dstExists -> MatchStatus.MISSING
+                srcSha.isNotEmpty() && srcSha == dstSha -> MatchStatus.MATCH
+                srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
+                else -> MatchStatus.MISMATCH
+            }
+            val magiskRel = "system/vendor/$rel"
             deps["media:$rel"] = DependencyItem(
                 id = "media:$rel",
                 name = name,
                 layer = AnalysisLayer.CONFIG_XML,
                 kind = DependencyKind.MEDIA_CODEC,
-                status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
+                status = status,
                 risk = RiskLevel.MEDIUM,
                 sourcePath = srcPath,
                 targetPath = dstPath,
-                magiskRelativePath = "system/vendor/$rel",
-                sourceSize = root.fileSize(srcPath),
-                seContext = "u:object_r:vendor_configs_file:s0",
+                magiskRelativePath = magiskRel,
+                sourceSize = srcSize,
+                targetSize = dstSize,
+                sourceSha256 = srcSha,
+                targetSha256 = dstSha,
+                seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                 fileMode = "0644",
                 note = "Profils vidéo/encodeurs utilisés pour la capture 4K/8K, 60fps et ralenti.",
                 included = false
@@ -368,21 +421,30 @@ class DeepCameraAnalyzer(
                 val relSub = srcPath.removePrefix("$srcDir/")
                 val dstPath = "$dstDir/$relSub"
                 val dstExists = root.fileExists(dstPath)
-                deps["rro:$magiskBase/$relSub"] = DependencyItem(
-                    id = "rro:$magiskBase/$relSub",
+                val srcSize = root.fileSize(srcPath)
+                val dstSize = if (dstExists) root.fileSize(dstPath) else 0L
+                val status = when {
+                    !dstExists -> MatchStatus.MISSING
+                    srcSize > 0 && srcSize == dstSize -> MatchStatus.MATCH
+                    else -> MatchStatus.MISMATCH
+                }
+                val magiskRel = "$magiskBase/$relSub"
+                deps["rro:$magiskRel"] = DependencyItem(
+                    id = "rro:$magiskRel",
                     name = name,
                     layer = AnalysisLayer.CONFIG_XML,
                     kind = DependencyKind.OVERLAY_RRO,
-                    status = if (!dstExists) MatchStatus.MISSING else MatchStatus.MISMATCH,
+                    status = status,
                     risk = RiskLevel.LOW,
                     sourcePath = srcPath,
                     targetPath = dstPath,
-                    magiskRelativePath = "$magiskBase/$relSub",
-                    sourceSize = root.fileSize(srcPath),
-                    seContext = "u:object_r:vendor_overlay_file:s0",
+                    magiskRelativePath = magiskRel,
+                    sourceSize = srcSize,
+                    targetSize = dstSize,
+                    seContext = PortingDecisionEngine.resolveCanonicalSeContext(magiskRel),
                     fileMode = "0644",
                     note = "Overlay RRO personnalisant l'interface, les icônes ou les profils de la caméra.",
-                    included = !dstExists
+                    included = status == MatchStatus.MISSING
                 )
             }
         }
@@ -420,25 +482,31 @@ class DeepCameraAnalyzer(
         )
         recommendedProps.forEach { (key, value) ->
             val currentVal = root.exec("getprop ${root.escapeShellArg(key)}", silent = true).stdout.trim()
-            val alreadyContains = currentVal.split(',').any { it.trim() == value }
-            val existing = deps["prop:$key"]
-            if (existing == null) {
-                val mergedValue = if (currentVal.isNotEmpty() && !alreadyContains) "$currentVal,$value" else value
-                deps["prop:$key"] = DependencyItem(
-                    id = "prop:$key",
-                    name = key,
-                    layer = AnalysisLayer.CONFIG_XML,
-                    kind = DependencyKind.SYSTEM_PROP,
-                    status = if (alreadyContains) MatchStatus.MATCH else MatchStatus.MISSING,
-                    risk = RiskLevel.HIGH,
-                    sourcePath = "Recommandation multi-lens",
-                    targetPath = "getprop $key ($currentVal)",
-                    magiskRelativePath = "system.prop",
-                    note = "Indispensable pour autoriser l'accès aux objectifs auxiliaires (ultra grand-angle, téléobjectif, macro).",
-                    included = !alreadyContains,
-                    virtualContent = "$key=$mergedValue"
-                )
+            val existingList = currentVal.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            val alreadyContains = existingList.any { it.equals(value, ignoreCase = true) }
+            val mergedValue = if (existingList.isNotEmpty()) {
+                (existingList + value).distinct().joinToString(",")
+            } else {
+                value
             }
+            deps["prop:$key"] = DependencyItem(
+                id = "prop:$key",
+                name = key,
+                layer = AnalysisLayer.CONFIG_XML,
+                kind = DependencyKind.SYSTEM_PROP,
+                status = if (alreadyContains) MatchStatus.MATCH else MatchStatus.MISSING,
+                risk = if (alreadyContains) RiskLevel.LOW else RiskLevel.HIGH,
+                sourcePath = "Vérification multi-lens",
+                targetPath = "getprop $key ($currentVal)",
+                magiskRelativePath = "system.prop",
+                note = if (alreadyContains) {
+                    "Déjà autorisé sur la cible ($currentVal) — aucune modification destructive nécessaire."
+                } else {
+                    "Indispensable pour autoriser les objectifs auxiliaires (fusion sans écraser les paquets existants : $mergedValue)."
+                },
+                included = !alreadyContains,
+                virtualContent = "$key=$mergedValue"
+            )
         }
 
         return "Source: ${srcDevice.ifEmpty { "?" }} (${srcPlatform.ifEmpty { "?" }}) ↔ Cible: ${dstDevice.ifEmpty { "?" }} (${dstPlatform.ifEmpty { "?" }})"
