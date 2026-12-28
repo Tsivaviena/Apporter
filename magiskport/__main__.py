@@ -23,9 +23,9 @@ def _launch_gui() -> int:
         )
         return 1
 
-    from . import __app_name__
-    from .gui.main_window import MainWindow
-    from .gui.theme import DARK_QSS
+    from magiskport import __app_name__
+    from magiskport.gui.main_window import MainWindow
+    from magiskport.gui.theme import DARK_QSS
 
     app = QApplication(sys.argv)
     app.setApplicationName(__app_name__)
@@ -39,7 +39,7 @@ def _launch_gui() -> int:
 
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] in _CLI_SUBCOMMANDS:
-        from .cli import main as cli_main
+        from magiskport.cli import main as cli_main
 
         return cli_main(sys.argv[1:])
     return _launch_gui()

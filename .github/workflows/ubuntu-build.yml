@@ -39,7 +39,7 @@ jobs:
         run: |
           chmod +x install_ubuntu.sh run_magiskport.sh packaging/build_deb.sh
           bash -n install_ubuntu.sh run_magiskport.sh packaging/build_deb.sh
-          python -m compileall -q magiskport tests
+          python -m compileall -q launcher.py magiskport tests
 
       - name: Exécuter les tests automatisés
         run: python -m pytest -v
@@ -54,7 +54,7 @@ jobs:
             --hidden-import=PySide6.QtWidgets \
             --hidden-import=lxml.etree \
             --hidden-import=elftools.elf.elffile \
-            magiskport/__main__.py
+            launcher.py
 
       - name: Tester le binaire compilé en mode headless
         run: |
