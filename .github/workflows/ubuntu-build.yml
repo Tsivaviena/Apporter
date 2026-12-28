@@ -1,0 +1,81 @@
+name: Tests & Build Ubuntu 25 (MagiskPort Studio)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Configurer Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Installer les bibliothèques système Qt6 / Wayland
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 \
+            libwayland-cursor0 qt6-wayland binutils patchelf dpkg
+
+      - name: Installer les dépendances Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pyinstaller
+
+      - name: Vérifier la syntaxe des scripts shell et du code Python
+        run: |
+          chmod +x install_ubuntu.sh run_magiskport.sh packaging/build_deb.sh
+          bash -n install_ubuntu.sh run_magiskport.sh packaging/build_deb.sh
+          python -m compileall -q magiskport tests
+
+      - name: Exécuter les tests automatisés
+        run: pytest -v
+
+      - name: Compiler le binaire Ubuntu autonome (PyInstaller)
+        run: |
+          pyinstaller --noconfirm --clean --onefile \
+            --name magiskport-studio \
+            --collect-submodules magiskport \
+            --hidden-import=PySide6.QtCore \
+            --hidden-import=PySide6.QtGui \
+            --hidden-import=PySide6.QtWidgets \
+            --hidden-import=lxml.etree \
+            --hidden-import=elftools.elf.elffile \
+            magiskport/__main__.py
+
+      - name: Tester le binaire compilé en mode headless
+        run: |
+          ./dist/magiskport-studio --help
+
+      - name: Construire le paquet Debian (.deb)
+        run: ./packaging/build_deb.sh
+
+      - name: Publier les artefacts Ubuntu
+        uses: actions/upload-artifact@v4
+        with:
+          name: magiskport-studio-ubuntu-x86_64
+          path: |
+            dist/magiskport-studio
+            dist/*.deb
+
+      - name: Créer une Release GitHub sur tag v*
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/magiskport-studio
+            dist/*.deb
+          generate_release_notes: true

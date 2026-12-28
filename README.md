@@ -1,45 +1,50 @@
-# MagiskPort
+# MagiskPort Studio (Ubuntu 25.x)
 
-Application Android native (Kotlin + Jetpack Compose, Material 3 sombre technique) fonctionnant en **mode root (`su`) obligatoire** pour analyser des APKs issus d'une ROM déballée, effectuer une **comparaison croisée des partitions `vendor`**, et générer directement un **module Magisk flashable (`.zip`)**.
+Logiciel de bureau **100 % hors-ligne** pour **Ubuntu 25.x** (Python 3.13 / Qt6 PySide6, compatible Wayland et XCB) dédié à l'analyse croisée et à l'extraction **exhaustive** de **MiuiCamera / HyperOS Camera** et de tout son écosystème depuis des dossiers **MIO Kitchen** décompressés.
 
-## Chemins préconfigurés
+## Ce que le logiciel extrait sans exception
 
-- `/data/local/UnpackerSystem/erofs/system/system/priv-app/MiuiCamera/MiuiCamera.apk`
-- `/data/local/UnpackerSystem/erofs/system/system/app/miui/miui.apk`
-- `/data/local/UnpackerSystem/erofs/system/system/framework/miuicamera-res.apk`
-- Vendor source : `/data/local/UnpackerSystem/erofs/vendor/`
-- Vendor cible : `/vendor/`
-- Sortie ZIP & rapport unique TXT : `/sdcard/APPORTER/`
+- **APKs MIUI & Framework transitifs (BFS multi-passes)** : `MiuiCamera.apk`, `miui.apk` (`com.miui.core`), `miuicamera-res.apk`, `miui-framework-res.apk`, `framework-ext-res.apk`, `miuisystem.apk`, services parallèles (`parallelservice`, `campostproc`, `mialgo`), modules compagnons (`mimoji`, `scanner`, `gallery`, etc.).
+- **Framework JARs** : `zxing.jar`, `cloud-common.jar`, `miui-framework.jar`, etc. (les JARs noyau Android divergents sont protégés et placés dans `reference_only/` par défaut).
+- **Libs natives & symlinks** : libs dans `app/*/lib/` et `priv-app/*/lib/` avec résolution réelle des liens symboliques (`readlink`), graphe récursif ELF32/ELF64 `DT_NEEDED`, plugins caméra, modules capteurs, DSP/Hexagon (`rfsa/adsp`).
+- **Configuration & politique système** : VINTF XML, binaires HAL caméra (`bin/hw/`), scripts `init.rc`, `device_features/*.xml`, tuning/calibration, codecs/profils vidéo, overlays RRO, `public.libraries*.txt`, `privapp-permissions` (+ synthèse hors-ligne automatique si manquant) et propriétés multi-lens fusionnées.
+- **Anti-bruit & Anti-bootloop factuel** : lit directement `config/*_fs_config` et `config/*_file_contexts` de MIO Kitchen (zéro label `/data`), filtre le bruit OEM étranger (Samsung/Knox/etc.), SoC opposé (MTK sur Qualcomm et vice versa) et les faux positifs regex DEX, et détecte les collisions de `packageName`.
 
-Tous les chemins sont modifiables et sauvegardés localement via Room.
+## Triple export généré
 
-## Couches d'analyse croisée
+1. **Module Magisk flashable (`.zip`)** prêt à tester sans risque de bootloop (scripts `customize.sh`, `sepolicy.rule`, `system.prop`, `module.prop`, rapport texte inclus).
+2. **Arborescence `rom_integration/` pour MIO Kitchen** : `system/`, `vendor/`, `product/`, `system_ext/`, `odm/`, `mi_ext/`, plus `reference_only/` (fichiers noyau cible protégés), `fs_config.patch`, `file_contexts.patch`, `build.prop.patch`, `sepolicy_notes.te` et un guide Markdown.
+3. **Rapports complets hors-ligne** : `TXT`, `JSON` et **`HTML` interactif** (onglets, recherche et filtres).
 
-1. **Bibliothèques natives ELF & `DT_NEEDED`** : Parseur ELF32/ELF64 Kotlin autonome (fonctionne même sans `readelf`), découverte des libs adjacentes (`lib/arm64/`) et internes, résolution récursive `DT_NEEDED`, comparaison taille/SHA-256 entre le `vendor` source et `/vendor/`.
-2. **Manifests VINTF, HALs & `init.rc`** : Comparaison des interfaces HIDL/AIDL caméra/constructeur, binaires `vendor/bin/hw/*` et scripts `vendor/etc/init/*.rc`.
-3. **Configs XML, permissions & propriétés** : Détection de `privapp-permissions-*.xml`, `sysconfig/*.xml`, `public.libraries*.txt`, `framework/*.jar` (`<uses-library>`), `vendor/etc/camera/*` et propriétés `build.prop` (`persist.vendor.camera.*`, `ro.miui.*`, `ro.product.mod_device`).
-4. **Contextes & règles SELinux** : Lecture des contextes `ls -Z` / `vendor_file_contexts` et génération commentée de `sepolicy.rule` et des `set_perm` dans `customize.sh`.
+## Installation sur Ubuntu 25.x
 
-## Module Magisk généré
+```bash
+chmod +x install_ubuntu.sh
+./install_ubuntu.sh
+./run_magiskport.sh
+```
 
-Chaque archive `.zip` contient :
-- `META-INF/com/google/android/update-binary` & `updater-script`
-- `module.prop`, `customize.sh`, `system.prop`, `sepolicy.rule` (+ `post-fs-data.sh` optionnel)
-- `system/...` et overlays `system/vendor/...`
-- `rapport_analyse_complet.txt` & `port_audit_report.json` pour faciliter l'intégration future directe dans une custom ROM déballée.
+Le script respecte **PEP 668** (environnement virtuel `.venv` automatique) et installe les dépendances Qt6/Wayland nécessaires.
 
-Un rapport texte complet unique (`rapport_analyse_<moduleId>.txt`) est également écrit directement dans `/sdcard/APPORTER/` à côté du module `.zip`.
+## Utilisation en ligne de commande (CLI)
 
-## Prérequis appareil
+```bash
+# Inspecter un dossier MIO Kitchen
+./run_magiskport.sh probe /chemin/vers/source_rom
 
-- Appareil Android rooté (Magisk v20.4+, KernelSU ou APatch).
-- Autoriser MagiskPort dans le gestionnaire Superutilisateur.
+# Analyser et générer les 3 exports
+./run_magiskport.sh analyze \
+  --source /chemin/vers/source_rom \
+  --target /chemin/vers/target_rom \
+  --output ~/MagiskPort_Exports \
+  --mode safe \
+  --export
+```
 
-## Compilation automatique avec GitHub Actions
+## Téléchargements via GitHub Actions
 
-1. Poussez ce dépôt sur GitHub (`main` ou `master`).
-2. Le workflow `.github/workflows/android-build.yml` exécute automatiquement :
-   - `./gradlew :app:testDebugUnitTest`
-   - `./gradlew :app:assembleDebug`
-3. Téléchargez l'APK compilé dans l'onglet **Actions → MagiskPort-debug-apk**.
-4. *(Optionnel)* Ajoutez les secrets `KEYSTORE_BASE64`, `STORE_PASSWORD` et `KEY_PASSWORD` pour activer la compilation Release signée.
+Chaque push compile automatiquement un binaire autonome `magiskport-studio` et un paquet Debian `.deb` téléchargeables dans l'onglet **Actions** (artefact `magiskport-studio-ubuntu-x86_64`). Un tag `v*` crée également une Release GitHub prête à installer :
+
+```bash
+sudo apt install ./magiskport-studio_2.0.0_amd64.deb
+```

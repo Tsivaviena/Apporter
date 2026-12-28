@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "magiskport-studio"
+version = "2.0.0"
+description = "Logiciel Ubuntu 25 (100% offline) d'analyse et d'extraction exhaustive de MiuiCamera pour MIO Kitchen et Magisk."
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.7.0",
+    "pyelftools>=0.31",
+    "lxml>=5.2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pyinstaller>=6.10",
+]
+
+[project.scripts]
+magiskport-studio = "magiskport.__main__:main"
+magiskport-cli = "magiskport.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["magiskport*"]

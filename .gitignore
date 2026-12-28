@@ -17,3 +17,16 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+# Python / Ubuntu 25 / PyInstaller / Debian packaging
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+*.spec
+MagiskPort_Exports/
