@@ -414,7 +414,7 @@ class MagiskPortStudioTest(unittest.TestCase):
             parsed_json = json.loads(Path(report.exported_report_json).read_text(encoding="utf-8"))
             self.assertEqual(parsed_json["summary_counts"]["apks_total"], len(report.apk_profiles))
             html_txt = Path(report.exported_report_html).read_text(encoding="utf-8")
-            self.assertIn("MagiskPort Studio", html_txt)
+            self.assertIn("APP PORTER", html_txt)
             self.assertIn("com.miui.core", html_txt)
 
             # EXHAUSTIVE_FULL includes protected core JAR and escalates verdict to RISKY

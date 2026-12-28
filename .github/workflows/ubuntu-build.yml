@@ -1,4 +1,4 @@
-name: Tests & Build Ubuntu 25 (MagiskPort Studio)
+name: Tests & Build Ubuntu 25 (APP PORTER)
 
 on:
   push:
@@ -42,7 +42,7 @@ jobs:
           python -m compileall -q magiskport tests
 
       - name: Exécuter les tests automatisés
-        run: pytest -v
+        run: python -m pytest -v
 
       - name: Compiler le binaire Ubuntu autonome (PyInstaller)
         run: |

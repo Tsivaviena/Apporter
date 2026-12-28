@@ -29,7 +29,7 @@ def _launch_gui() -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName(__app_name__)
-    app.setOrganizationName("MagiskPort")
+    app.setOrganizationName("APP PORTER")
     app.setStyleSheet(DARK_QSS)
 
     win = MainWindow()

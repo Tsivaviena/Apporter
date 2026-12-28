@@ -45,7 +45,7 @@ def generate_module_prop(config: ModuleConfig) -> str:
 
 def generate_system_prop(report: PortingReport) -> str:
     lines = [
-        "# Propriétés générées par MagiskPort Studio (fusion sécurisée multi-lens)",
+        "# Propriétés générées par APP PORTER (fusion sécurisée multi-lens)",
     ]
     seen = set()
     for d in report.dependencies:
@@ -83,7 +83,7 @@ def generate_customize_sh(report: PortingReport, config: ModuleConfig) -> str:
         "",
         f'ui_print "*********************************************"',
         f'ui_print "  {config.module_name} ({config.version})"',
-        f'ui_print "  Généré par MagiskPort Studio (100% offline)"',
+        f'ui_print "  Généré par APP PORTER (100% offline)"',
         f'ui_print "  Verdict : {report.bootloop_verdict.label}"',
         f'ui_print "*********************************************"',
         "",

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=MagiskPort Studio
+Name=APP PORTER
 Comment=Extraction exhaustive MiuiCamera & dépendances (MIO Kitchen / Magisk, 100% offline)
 Exec=@APP_DIR@/run_magiskport.sh
 Terminal=false

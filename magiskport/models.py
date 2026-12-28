@@ -322,7 +322,7 @@ class ModuleConfig:
     module_name: str = "MiuiCamera Port"
     version: str = "v1.0"
     version_code: int = 100
-    author: str = "MagiskPort Studio"
+    author: str = "APP PORTER"
     description: str = "Portage exhaustif MiuiCamera avec APKs MIUI, framework, libs ELF/symlinks, VINTF et règles SELinux vérifiées."
     output_dir: str = ""
     extraction_mode: ExtractionMode = ExtractionMode.EXHAUSTIVE_SAFE

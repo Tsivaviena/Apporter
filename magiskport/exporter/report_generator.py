@@ -187,7 +187,7 @@ def generate_interactive_html_report(report: PortingReport) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rapport MagiskPort Studio — {html.escape(report.project_name)}</title>
+<title>Rapport APP PORTER — {html.escape(report.project_name)}</title>
 <style>
   :root {{
     --bg: #0D1117; --surf: #161B22; --surf2: #1F2630; --border: #30363D;
@@ -240,7 +240,7 @@ def generate_interactive_html_report(report: PortingReport) -> str:
 <body>
 <header>
   <div>
-    <h1>MagiskPort Studio — Rapport d'analyse</h1>
+    <h1>APP PORTER — Rapport d'analyse</h1>
     <div class="sub">{html.escape(report.source_summary)} → {html.escape(report.target_summary)} • {html.escape(report.created_at)}</div>
   </div>
   <div>

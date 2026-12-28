@@ -243,7 +243,7 @@ fi
 
 PARTS=(system vendor product system_ext odm mi_ext)
 BACKUP_DIR="$TARGET_ROM/backup_before_miuicamera_$(date +%Y%m%d_%H%M%S)"
-echo "=== Intégration MagiskPort Studio ($MODE) ==="
+echo "=== Intégration APP PORTER ($MODE) ==="
 echo "Cible : $TARGET_ROM"
 
 for p in "${PARTS[@]}"; do

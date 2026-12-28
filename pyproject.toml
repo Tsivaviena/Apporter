@@ -25,3 +25,8 @@ magiskport-cli = "magiskport.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["magiskport*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+

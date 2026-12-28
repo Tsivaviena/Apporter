@@ -4,7 +4,7 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$APP_DIR"
 
-echo "=== Installation de MagiskPort Studio pour Ubuntu 25.x ==="
+echo "=== Installation de APP PORTER pour Ubuntu 25.x ==="
 
 if command -v apt-get >/dev/null 2>&1; then
   echo "- Installation des bibliothèques système Qt6 / Wayland / Python..."
@@ -33,4 +33,4 @@ chmod +x "$DESKTOP_DIR/magiskport-studio.desktop"
 echo ""
 echo "Installation terminée ! Lancez l'application avec :"
 echo "  ./run_magiskport.sh"
-echo "ou depuis le menu d'applications Ubuntu : MagiskPort Studio"
+echo "ou depuis le menu d'applications Ubuntu : APP PORTER"

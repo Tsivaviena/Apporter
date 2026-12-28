@@ -37,7 +37,7 @@ chmod 0755 "$BUILD_ROOT/usr/bin/magiskport-studio"
 cat > "$BUILD_ROOT/usr/share/applications/magiskport-studio.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=MagiskPort Studio
+Name=APP PORTER
 Comment=Extraction exhaustive MiuiCamera & dépendances (MIO Kitchen / Magisk)
 Exec=/usr/bin/magiskport-studio
 Terminal=false
@@ -50,7 +50,7 @@ Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}
-Maintainer: MagiskPort Studio <noreply@example.local>
+Maintainer: APP PORTER <noreply@example.local>
 Depends: libc6, libegl1, libgl1, libxkbcommon-x11-0, libxcb-cursor0, libwayland-cursor0, qt6-wayland
 Description: Extracteur exhaustif MiuiCamera pour MIO Kitchen et Magisk (100% offline)
  Analyse croisée entre deux ROMs MIO Kitchen décompressées (source et cible),

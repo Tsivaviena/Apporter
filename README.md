@@ -1,4 +1,4 @@
-# MagiskPort Studio (Ubuntu 25.x)
+# APP PORTER (Ubuntu 25.x)
 
 Logiciel de bureau **100 % hors-ligne** pour **Ubuntu 25.x** (Python 3.13 / Qt6 PySide6, compatible Wayland et XCB) dédié à l'analyse croisée et à l'extraction **exhaustive** de **MiuiCamera / HyperOS Camera** et de tout son écosystème depuis des dossiers **MIO Kitchen** décompressés.
 
